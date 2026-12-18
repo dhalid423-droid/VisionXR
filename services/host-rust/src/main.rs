@@ -39,11 +39,23 @@ struct AppState {
 }
 
 /// Token gate: no configured token = open (trusted LAN); otherwise the
-/// provided header must match exactly.
+/// provided header must match. Content comparison is constant-time (no
+/// early exit on the first differing byte); length still differs early,
+/// which is acceptable — token length is not the secret.
 fn token_ok(expected: Option<&str>, provided: Option<&str>) -> bool {
     match expected {
         None => true,
-        Some(e) => provided == Some(e),
+        Some(e) => {
+            let (eb, pb) = (e.as_bytes(), provided.unwrap_or("").as_bytes());
+            if eb.len() != pb.len() {
+                return false;
+            }
+            let mut diff = 0u8;
+            for i in 0..eb.len() {
+                diff |= eb[i] ^ pb[i];
+            }
+            diff == 0
+        }
     }
 }
 

@@ -56,11 +56,20 @@ import { forecastUrl, nextHours, wmoInfo } from './weather.js';
 import {
   BROWSER_SHORTCUTS,
   bookmarkName,
-  normalizeWebUrl,
   defaultHostAddr,
   resolveServiceUrl,
   pickSuspendVictims,
 } from './browser.js';
+import {
+  NavStack,
+  resolveBrowserInput,
+  parseBrowserSettings,
+  serializeBrowserSettings,
+  parseBookmarks,
+  toggleBookmark,
+  isBookmarked,
+  type BrowserSettings,
+} from './browser-core.js';
 import {
   PERF_PROFILES,
   perfById,
@@ -562,6 +571,47 @@ const web = makePanel(
 );
 web.element.hidden = true;
 
+// Browser settings (search engine + how many embedded windows stay
+// loaded). Persisted; Menu -> Browser selects write here.
+const BROWSER_SETTINGS_KEY = 'visionxr-browser-settings';
+let browserSettings: BrowserSettings = parseBrowserSettings(
+  (() => {
+    try {
+      return localStorage.getItem(BROWSER_SETTINGS_KEY);
+    } catch {
+      return null;
+    }
+  })(),
+);
+function saveBrowserSettings(): void {
+  try {
+    localStorage.setItem(BROWSER_SETTINGS_KEY, serializeBrowserSettings(browserSettings));
+  } catch {
+    /* storage unavailable */
+  }
+}
+// Menu selects mirror the settings (elements exist: module scripts run
+// after parsing). Changes persist immediately; lowering the active-tab
+// cap re-applies the suspension budget right away.
+{
+  const engineSel = document.querySelector<HTMLSelectElement>('#bSearchEngine');
+  const winsSel = document.querySelector<HTMLSelectElement>('#bMaxWins');
+  if (engineSel) engineSel.value = browserSettings.engineId;
+  if (winsSel) winsSel.value = String(browserSettings.maxActiveWins);
+  engineSel?.addEventListener('change', () => {
+    browserSettings = { ...browserSettings, engineId: engineSel.value };
+    saveBrowserSettings();
+    toast('🔍 Search engine: ' + engineSel.options[engineSel.selectedIndex].text);
+  });
+  winsSel?.addEventListener('change', () => {
+    browserSettings = { ...browserSettings, maxActiveWins: Number(winsSel.value) };
+    saveBrowserSettings();
+    const keep = wins[wins.length - 1];
+    if (keep) enforceWinBudget(keep);
+    toast(`🌐 Active tabs: ${browserSettings.maxActiveWins} loaded, rest suspended`);
+  });
+}
+
 // ------------------------------------------- open anything: 360° windows
 // Every URL can become its own spatial window. In 360° VR the window is
 // anchored where it was opened (turn away and back — it stays there); in
@@ -569,8 +619,7 @@ web.element.hidden = true;
 interface WinRec {
   o: PanelObj;
   url: string;
-  hist: string[];
-  fwd: string[];
+  nav: NavStack;
   title: string;
   /** Iframe unloaded by the budget (URL kept; overlay offers reopen). */
   suspended: boolean;
@@ -579,8 +628,6 @@ interface WinRec {
 }
 const wins: WinRec[] = [];
 let winSeq = 0;
-/** At most this many embedded windows stay loaded; the rest unload. */
-const MAX_ACTIVE_WINS = 2;
 
 const WIN_HTML = `
   <div class="wbar wnav">
@@ -617,7 +664,7 @@ function relYawOf(o: PanelObj): number {
 }
 
 function winLoad(w: WinRec, input: string, push = true): void {
-  let u = normalizeWebUrl(input);
+  let u = resolveBrowserInput(input, browserSettings);
   // YouTube watch/shorts links cannot be framed — swap to the embed URL so
   // the video actually plays inside the floating 360° window.
   const ytId = parseYouTubeId(u);
@@ -627,10 +674,7 @@ function winLoad(w: WinRec, input: string, push = true): void {
   w.lastUsed = performance.now();
   const susp = w.o.element.querySelector('.wsusp') as HTMLElement | null;
   if (susp) susp.hidden = true;
-  if (push) {
-    if (w.hist[w.hist.length - 1] !== u) w.hist.push(u);
-    w.fwd.length = 0;
-  }
+  if (push) w.nav.push(u);
   const f = q(w.o, '.wf') as HTMLIFrameElement;
   const addr = q(w.o, '.winaddr') as HTMLInputElement;
   const load = q(w.o, '.wload') as HTMLElement;
@@ -647,7 +691,7 @@ function spawnWindow(
   input: string,
   opts: { push?: boolean; pos?: Vec3; dist?: number; silent?: boolean; title?: string } = {},
 ): WinRec | null {
-  const u = normalizeWebUrl(input);
+  const u = resolveBrowserInput(input, browserSettings);
   if (!u) return null;
   const el = document.createElement('div');
   el.className = 'panel winpanel';
@@ -662,8 +706,7 @@ function spawnWindow(
   const w: WinRec = {
     o,
     url: u,
-    hist: [],
-    fwd: [],
+    nav: new NavStack(),
     title: opts.title || bookmarkName(u),
     suspended: false,
     lastUsed: performance.now(),
@@ -747,7 +790,7 @@ function resumeWin(w: WinRec): void {
   enforceWinBudget(w);
 }
 
-/** Keep at most MAX_ACTIVE_WINS iframes loaded, oldest-used unload first. */
+/** Keep at most browserSettings.maxActiveWins iframes loaded, oldest-used unload first. */
 function enforceWinBudget(keep: WinRec): void {
   const loaded = wins
     .filter((x) => !x.suspended)
@@ -755,7 +798,7 @@ function enforceWinBudget(keep: WinRec): void {
   const victims = pickSuspendVictims(
     loaded.map((x) => x.id),
     keep.id,
-    MAX_ACTIVE_WINS,
+    browserSettings.maxActiveWins,
   );
   for (const id of victims) {
     const w = wins.find((x) => x.id === id);
@@ -770,17 +813,13 @@ function runWinAct(b: HTMLElement): void {
   setTimeout(() => b.classList.remove('flash'), 180);
   const act = b.dataset.wact;
   if (act === 'back') {
-    if (w.hist.length > 1) {
-      const cur = w.hist.pop() as string;
-      w.fwd.push(cur);
-      winLoad(w, w.hist[w.hist.length - 1], false);
-    } else toast('Nothing to go back to');
+    const prev = w.nav.back();
+    if (prev) winLoad(w, prev, false);
+    else toast('Nothing to go back to');
   } else if (act === 'fwd') {
-    const nxt = w.fwd.pop();
-    if (nxt) {
-      w.hist.push(nxt);
-      winLoad(w, nxt, false);
-    } else toast('Nothing to go forward to');
+    const nxt = w.nav.forward();
+    if (nxt) winLoad(w, nxt, false);
+    else toast('Nothing to go forward to');
   } else if (act === 'reload') {
     const f = q(w.o, '.wf') as HTMLIFrameElement;
     if (f.src) f.src = f.src;
@@ -1568,14 +1607,12 @@ function toast(t: string): void {
   toastT = window.setTimeout(() => (el.style.opacity = '0'), 2200);
 }
 
-const webHist: string[] = [];
-const webFwd: string[] = [];
+const webNav = new NavStack();
 const BM_KEY = 'visionxr-bookmarks';
 
 function loadBookmarks(): Array<{ name: string; url: string }> {
   try {
-    const v = JSON.parse(localStorage.getItem(BM_KEY) || '[]');
-    return Array.isArray(v) ? v.filter((b) => b && typeof b.url === 'string') : [];
+    return parseBookmarks(localStorage.getItem(BM_KEY));
   } catch {
     return [];
   }
@@ -1616,7 +1653,7 @@ function renderBookmarks(): void {
 }
 function syncStar(u: string): void {
   const b = q(web, '.wStarB') as HTMLElement | null;
-  if (b) b.textContent = loadBookmarks().some((x) => x.url === u) ? '★' : '☆';
+  if (b) b.textContent = isBookmarked(loadBookmarks(), u) ? '★' : '☆';
 }
 /** Internal start page (always works, even offline / when sites block iframes). */
 function showWebStart(): void {
@@ -1650,11 +1687,8 @@ function setWebFrame(u: string): void {
   syncStar(u);
 }
 function openWeb(u: string, push = true): void {
-  u = normalizeWebUrl(u);
-  if (push) {
-    if (webHist[webHist.length - 1] !== u) webHist.push(u);
-    webFwd.length = 0;
-  }
+  u = resolveBrowserInput(u, browserSettings);
+  if (push) webNav.push(u);
   setWebFrame(u);
   toast('Loading… blank hole site embed block kore — ↗ diye bairer tab-e khulun');
   if (web.element.hidden) front(web);
@@ -1823,18 +1857,14 @@ const acts: Record<string, (el: HTMLElement) => void> = {
     toggleMenu(false);
   },
   wBack: () => {
-    if (webHist.length > 1) {
-      const cur = webHist.pop() as string;
-      webFwd.push(cur);
-      openWeb(webHist[webHist.length - 1], false);
-    } else toast('Nothing to go back to');
+    const prev = webNav.back();
+    if (prev) openWeb(prev, false);
+    else toast('Nothing to go back to');
   },
   wFwd: () => {
-    const nxt = webFwd.pop();
-    if (nxt) {
-      webHist.push(nxt);
-      openWeb(nxt, false);
-    } else toast('Nothing to go forward to');
+    const nxt = webNav.forward();
+    if (nxt) openWeb(nxt, false);
+    else toast('Nothing to go forward to');
   },
   wHome: () => {
     showWebStart();
@@ -1851,23 +1881,13 @@ const acts: Record<string, (el: HTMLElement) => void> = {
     openWeb(v);
   },
   wStar: () => {
-    const cur = webHist[webHist.length - 1];
+    const cur = webNav.current();
     if (!cur) return toast('Age kono page khulun, tarpor ★ dabun');
-    const list = loadBookmarks();
-    const at = list.findIndex((b) => b.url === cur);
-    if (at >= 0) {
-      list.splice(at, 1);
-      saveBookmarks(list);
-      renderBookmarks();
-      syncStar(cur);
-      toast('Bookmark sorano hoyeche');
-    } else {
-      list.push({ name: bookmarkName(cur), url: cur });
-      saveBookmarks(list);
-      renderBookmarks();
-      syncStar(cur);
-      toast('★ Bookmark save hoyeche');
-    }
+    const { list, added } = toggleBookmark(loadBookmarks(), bookmarkName(cur), cur);
+    saveBookmarks(list);
+    renderBookmarks();
+    syncStar(cur);
+    toast(added ? '★ Bookmark save hoyeche' : 'Bookmark sorano hoyeche');
   },
   wReload: () => {
     const f = q(web, '.wf') as HTMLIFrameElement;
@@ -1879,7 +1899,7 @@ const acts: Record<string, (el: HTMLElement) => void> = {
   },
   ytHere: () => front(vid),
   webHere: () => {
-    if (!webHist.length) showWebStart();
+    if (!webNav.current()) showWebStart();
     front(web);
     flatOn(web); // full-size flat browser: readable + fully clickable
     toast('Browser full size — address bar-e likhun · ✓ Done dabun ager jaygay ferot');
@@ -2544,6 +2564,8 @@ function initWorker(st: (t: string) => void): Promise<boolean> {
         // Late reply for a superseded frame: ignore (busy belongs to the newer frame).
         if (typeof m.ts === 'number' && m.ts < lastFrameTs) return;
         sentBusy = false;
+        // Paused while this frame was in flight: drop it, never resurrect hands.
+        if (handsPaused) return;
         detFrames++;
         lastResultAt = performance.now();
         res = { landmarks: m.landmarks ?? [], handednesses: m.handednesses ?? [] };
@@ -2587,6 +2609,9 @@ function beginHands(st: (t: string) => void): Promise<boolean> {
 }
 
 function track(now: number): void {
+  // Watchdog BEFORE the pause gate: a worker that died while hands are
+  // paused must still be dropped, or resuming wedges on sentBusy forever.
+  if (sentBusy && now - lastSent > 3000) dropWorker();
   if (handsPaused) return;
   const vw = cam.videoWidth;
   const vh = cam.videoHeight;
@@ -2594,9 +2619,6 @@ function track(now: number): void {
   if (!detCtx) detCtx = detCanvas.getContext('2d');
   if (!detCtx) return;
 
-  // Watchdog: a worker that died mid-flight never replies, which would
-  // wedge sentBusy forever and freeze the skeleton on stale landmarks.
-  if (sentBusy && now - lastSent > 3000) dropWorker();
   if (res?.landmarks?.length && lastResultAt > 0 && now - lastResultAt > 3000) {
     res = { landmarks: [], handednesses: [] };
   }
@@ -2789,7 +2811,10 @@ function handle(dt: number): Pt[] {
     hxPainted = false;
   }
   const hd = (res?.handednesses || res?.handedness || []) as any[];
-  const hands: ScreenHand[] = ((res?.landmarks || []) as Hand[]).map((lm, i) => {
+  // Paused hands must behave as no hands: the toggle clears `res` once,
+  // but an in-flight reply could repopulate it — gate here as well.
+  const srcHands: Hand[] = handsPaused ? [] : ((res?.landmarks || []) as Hand[]);
+  const hands: ScreenHand[] = srcHands.map((lm, i) => {
     const n = hd[i]?.[0]?.categoryName as string | undefined;
     const side = n ? (n === 'Left') !== swapLR ? 'L' : 'R' : '?';
     const raw = smoothLandmarks(smoothedBySide.get(side) ?? null, lm);
@@ -2987,7 +3012,7 @@ function saveLayout(): void {
     const layout = buildSavedLayout({
       world,
       ytId,
-      webUrl: webHist[webHist.length - 1] || '',
+      webUrl: webNav.current(),
       homeYaw,
       panels: fixed.map((o) => ({
         id: o.panelId as PanelId,
@@ -3045,7 +3070,7 @@ function restoreLayout(): boolean {
     }
   }
   if (saved.web) {
-    webHist.push(saved.web);
+    webNav.push(saved.web);
     setWebFrame(saved.web);
   }
   if (saved.yt && saved.yt !== ytId) loadYT(saved.yt);
@@ -3125,6 +3150,9 @@ function loop(now: number): void {
     const gyroOn = motionMode !== 'off' && !!ori;
     const mouseOn = motionMode === 'mouse' && mouseMoved;
     $('#chipT').textContent =
+      '🕐 ' +
+      new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) +
+      ' · ' +
       (workerReady || hl
         ? handsPaused
           ? 'Hands paused'
@@ -3230,7 +3258,10 @@ $('#go').addEventListener('click', async () => {
     restoreLayout();
     // 360° is always world-anchored: never camera-lock the panels.
     setPanelsLocked(false);
-    setInterval(saveLayout, 3000);
+    // periodic save skipped while hidden (visibilitychange saves on hide anyway)
+    setInterval(() => {
+      if (!document.hidden) saveLayout();
+    }, 3000);
   }, 450);
   if (!motionOK) toast('Motion is off, so things will not stay put');
 });

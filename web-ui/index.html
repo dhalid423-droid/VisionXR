@@ -12,7 +12,9 @@
 :root{
   --acc:#5ee0ff; --acc2:#8b7cff; --ink:#f4f7ff; --muted:#a7b2cc;
   --glass:rgba(18,21,33,.82); --line:rgba(255,255,255,.14);
-  --radius:24px;
+  --surface:rgba(15,18,30,.86); --surface-solid:rgba(13,16,27,.95);
+  --radius:24px; --radius-sm:14px;
+  --spring:cubic-bezier(.22,.9,.28,1.12);
   --shadow-panel:0 24px 64px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,255,255,.09);
   --shadow-pop:0 18px 44px rgba(0,0,0,.5);
 }
@@ -131,7 +133,11 @@ button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid rgba(
 .kgo{background:linear-gradient(135deg,var(--acc),#37b6ff);color:#001018;border-color:transparent}
 .krow button:not(.key){min-height:54px}
 /* ----------------------------------------------------------------- menu */
-#menu h3{margin:6px 2px 0;font-size:12.5px;color:var(--muted);font-weight:800;letter-spacing:.14em;text-transform:uppercase}
+#menu h3{margin:6px 2px 0;font-size:12.5px;color:var(--muted);font-weight:800;letter-spacing:.14em;text-transform:uppercase;
+  border-top:1px solid rgba(255,255,255,.09);padding-top:16px}
+#menu h3:first-child{border-top:0;padding-top:0}
+.selctl{flex:1 1 150px;min-width:0;font:600 15px inherit;color:var(--ink);background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.16);border-radius:14px;padding:0 12px;min-height:50px}
+.selctl option{color:#111}
 .row{display:flex;gap:8px;flex-wrap:wrap}
 .row button{flex:1 1 118px}
 .row button[data-act="close"]{flex:1 1 100%}
@@ -230,7 +236,10 @@ body.perf-saver #launcher, body.perf-saver #menu, body.perf-saver #flatBar {
 #menuBtn svg{width:20px;height:20px;vertical-align:-4px;margin-right:6px}
 #menuBtn{display:inline-flex;align-items:center}
 /* Floating dock backdrop behind the HUD buttons (visual grouping only). */
-#dockBg{pointer-events:none;position:absolute;left:8px;bottom:max(10px,env(safe-area-inset-bottom));width:238px;height:78px;border-radius:999px;background:rgba(15,18,30,.5);border:1px solid rgba(255,255,255,.12)}
+#dockBg{pointer-events:none;position:absolute;left:8px;bottom:max(10px,env(safe-area-inset-bottom));width:238px;height:78px;border-radius:999px;background:var(--surface);border:1px solid rgba(255,255,255,.12);box-shadow:inset 0 1px 0 rgba(255,255,255,.1),0 12px 30px rgba(0,0,0,.35)}
+/* Dock button labels: appear on hover/focus above the dock (no layout shift). */
+.dockLbl{position:absolute;left:50%;bottom:calc(100% + 10px);transform:translate(-50%,5px);opacity:0;pointer-events:none;font-size:12.5px;font-weight:700;white-space:nowrap;color:var(--ink);background:rgba(10,13,22,.9);border:1px solid rgba(255,255,255,.18);border-radius:999px;padding:4px 11px;transition:opacity .16s var(--spring),transform .16s var(--spring)}
+.hudb:hover .dockLbl,.hudb:focus-visible .dockLbl{opacity:1;transform:translate(-50%,0)}
 /* Respect reduced-motion: kill decorative animation/transition (the
    loading spinner keeps a slow spin so progress stays readable). */
 @media (prefers-reduced-motion: reduce) {
@@ -297,7 +306,11 @@ body.perf-saver #launcher, body.perf-saver #menu, body.perf-saver #flatBar {
     <div class="row"><input id="castCode" placeholder="4-digit code from laptop" inputmode="numeric" maxlength="4" autocomplete="off"><button data-act="castGo">🎮 Connect</button></div>
     <h3>Browser</h3>
     <div class="row"><input id="wurl" placeholder="Website or search" inputmode="url" autocomplete="off" autocapitalize="off"><button data-act="wOpenUrl">🌐 Open</button></div>
-    <h3>Screens</h3>
+    <div class="row">
+      <select id="bSearchEngine" class="selctl" aria-label="Search engine"><option value="wikipedia">🔍 Wikipedia</option><option value="duckduckgo">🔍 DuckDuckGo</option><option value="google">🔍 Google</option><option value="bing">🔍 Bing</option></select>
+      <select id="bMaxWins" class="selctl" aria-label="Active browser tabs"><option value="1">🌐 1 active tab</option><option value="2">🌐 2 active tabs</option><option value="3">🌐 3 active tabs</option></select>
+    </div>
+    <h3>Control Center</h3>
     <div class="row"><button data-act="flipCam">🔄 Switch camera</button><button data-act="torch">🔦 Torch</button><button data-act="recenter">◎ Bring all here</button><button data-act="wx" id="bWx">🌦 Hide weather</button><button data-act="clearObj">🧊 Remove 3D</button><button data-act="skel">🖐 Hide hands</button><button data-act="swapLR">⇄ Swap left/right</button><button data-act="mirror" id="bMirror">🪞 Mirror: On</button><button data-act="motion" id="bMotion">🧭 Motion: Auto</button><button data-act="resetLayout">↺ Reset layout</button><button data-act="beep">🔊 Sound test</button><button data-act="handsToggle" id="bHands">🖐 Hands: On</button><button data-act="camOff">📷 Camera off</button></div>
     <h3>Performance</h3>
     <div class="row"><button data-act="perf" id="bPerf">⚡ Performance: Balanced</button></div>
@@ -312,9 +325,9 @@ body.perf-saver #launcher, body.perf-saver #menu, body.perf-saver #flatBar {
   <!-- HUD icons: Lucide (ISC License) -->
   <button id="menuBtn" data-act="menu" aria-label="Open menu"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 5h16" /><path d="M4 12h16" /><path d="M4 19h16" /></svg><span>Menu</span></button>
   <div id="dockBg" aria-hidden="true"></div>
-  <button id="shotBtn" class="hudb" data-act="snap" style="left:14px" aria-label="Take snapshot" title="Snapshot"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.997 4a2 2 0 0 1 1.76 1.05l.486.9A2 2 0 0 0 18.003 7H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h1.997a2 2 0 0 0 1.759-1.048l.489-.904A2 2 0 0 1 10.004 4z" /><circle cx="12" cy="13" r="3" /></svg></button>
-  <button id="flipBtn" class="hudb" data-act="flipCam" style="left:88px" aria-label="Switch camera" title="Switch camera"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 19H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5" /><path d="M13 5h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-5" /><circle cx="12" cy="12" r="3" /><path d="m18 22-3-3 3-3" /><path d="m6 2 3 3-3 3" /></svg></button>
-  <button id="sndBtn" class="hudb" data-act="sound" style="left:162px" aria-label="Sound" title="Sound"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z" /><path d="M16 9a5 5 0 0 1 0 6" /><path d="M19.364 18.364a9 9 0 0 0 0-12.728" /></svg></button>
+  <button id="shotBtn" class="hudb" data-act="snap" style="left:14px" aria-label="Take snapshot" title="Snapshot"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.997 4a2 2 0 0 1 1.76 1.05l.486.9A2 2 0 0 0 18.003 7H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h1.997a2 2 0 0 0 1.759-1.048l.489-.904A2 2 0 0 1 10.004 4z" /><circle cx="12" cy="13" r="3" /></svg><span class="dockLbl">Snapshot</span></button>
+  <button id="flipBtn" class="hudb" data-act="flipCam" style="left:88px" aria-label="Switch camera" title="Switch camera"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 19H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5" /><path d="M13 5h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-5" /><circle cx="12" cy="12" r="3" /><path d="m18 22-3-3 3-3" /><path d="m6 2 3 3-3 3" /></svg><span class="dockLbl">Switch camera</span></button>
+  <button id="sndBtn" class="hudb" data-act="sound" style="left:162px" aria-label="Sound" title="Sound"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z" /><path d="M16 9a5 5 0 0 1 0 6" /><path d="M19.364 18.364a9 9 0 0 0 0-12.728" /></svg><span class="dockLbl">Sound</span></button>
   <div id="shot" hidden><img id="shotImg" alt="VisionXR snapshot"><p>Long-press the picture to save it</p>
     <div class="row" style="justify-content:center"><button id="shareB">↗ Share</button><button data-act="shotClose">✕ Close</button></div></div>
 </div>

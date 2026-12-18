@@ -1,4 +1,4 @@
-# SK-Vision V2 continuous integration: every layer's own suite.
+# VisionXR continuous integration: every layer's own suite.
 # Each job is independent so one flaky layer never masks the others.
 name: ci
 
@@ -78,6 +78,12 @@ jobs:
           # latest Gradle (9.9.x) breaks KGP 2.2.10 with a duplicate
           # 'kotlin' extension error at configuration time.
           gradle-version: 9.3.1
+      # Explicit SDK + NDK install: AGP's automatic NDK download flaked
+      # once (run 2d16230: "Install NDK ... failed"), so install the
+      # pinned components up front instead of mid-build.
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358'
       # The MediaPipe model asset (~8 MB) is not vendored; the app degrades
       # gracefully without it (camera + pose still work), so no download
       # is needed just to compile.

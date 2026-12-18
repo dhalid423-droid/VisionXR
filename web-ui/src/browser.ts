@@ -40,8 +40,9 @@ export function isSafeWebUrl(input: string): boolean {
 
 /** Turn user text into a loadable URL (same rules as the original app,
  *  plus http:// for localhost/IP addresses). Unsafe schemes are rejected
- *  to the default start page rather than loaded. */
-export function normalizeWebUrl(input: string): string {
+ *  to the default start page rather than loaded. `searchTemplate` (with a
+ *  `{q}` placeholder) overrides the Wikipedia search fallback. */
+export function normalizeWebUrl(input: string, searchTemplate?: string): string {
   const u = (input || '').trim();
   if (!u) return DEFAULT_BROWSER_URL;
   // App-internal paths stay RELATIVE (leading '/' stripped, app prefix kept
@@ -55,7 +56,11 @@ export function normalizeWebUrl(input: string): string {
   if (/^https?:\/\//i.test(u)) return u;
   if (LOCALISH_RE.test(u)) return `http://${u}`;
   if (DOMAIN_RE.test(u) && !/\s/.test(u)) return `https://${u}`;
-  return `https://en.m.wikipedia.org/w/index.php?search=${encodeURIComponent(u)}`;
+  const tmpl =
+    searchTemplate && searchTemplate.includes('{q}')
+      ? searchTemplate
+      : 'https://en.m.wikipedia.org/w/index.php?search={q}';
+  return tmpl.replace('{q}', encodeURIComponent(u));
 }
 
 /** Short human label for a bookmark chip, from its URL. */

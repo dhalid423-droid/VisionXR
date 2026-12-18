@@ -8,6 +8,9 @@ plugins {
 android {
     namespace = "com.visionxr"
     compileSdk = 36
+    // Pin the NDK AGP would otherwise auto-download mid-build (that
+    // download flaked in CI once); CI installs this exact version.
+    ndkVersion = "28.2.13676358"
 
     defaultConfig {
         applicationId = "com.visionxr"

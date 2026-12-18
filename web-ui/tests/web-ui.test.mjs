@@ -46,6 +46,18 @@ import {
 import { cameraAttempts, isFatalCameraError, otherFacing, facingLabel } from '../dist/camera.js';
 import { smoothLandmarks, mouseLookAngles } from '../dist/gestures.js';
 import {
+  SEARCH_ENGINES,
+  engineById,
+  resolveBrowserInput,
+  clampMaxActiveWins,
+  parseBrowserSettings,
+  serializeBrowserSettings,
+  NavStack,
+  parseBookmarks,
+  toggleBookmark,
+  isBookmarked,
+} from '../dist/browser-core.js';
+import {
   VR_ENVS,
   compassX,
   pickWinSlot,
@@ -463,4 +475,74 @@ test('perf profiles: ids, cycling, defaults, DPRclamp', () => {
   assert.ok(PERF_PROFILES.saver.detWidthPhone < PERF_PROFILES.balanced.detWidthPhone);
   assert.ok(PERF_PROFILES.saver.detIntervalMs > PERF_PROFILES.high.detIntervalMs);
   assert.equal(PERF_PROFILES.saver.blurEnabled, false);
+});
+
+test('browser-core: search engines + settings clamps and round-trip', () => {
+  assert.equal(engineById('google').template.includes('google.com/search'), true);
+  assert.equal(engineById('junk').id, 'wikipedia'); // unknown -> default
+  assert.equal(engineById(null).id, 'wikipedia');
+  assert.ok(SEARCH_ENGINES.some((e) => e.id === 'duckduckgo'));
+  // Address-bar input uses chosen engine only for plain searches.
+  const ddg = parseBrowserSettings(JSON.stringify({ engineId: 'duckduckgo', maxActiveWins: 3 }));
+  assert.equal(resolveBrowserInput('visionxr spatial ui', ddg), 'https://duckduckgo.com/html/?q=visionxr%20spatial%20ui');
+  assert.equal(resolveBrowserInput('example.com/x', ddg), 'https://example.com/x');
+  assert.equal(resolveBrowserInput('127.0.0.1:5678', ddg), 'http://127.0.0.1:5678');
+  // Limits clamp to 1..3, garbage falls back to defaults.
+  assert.equal(clampMaxActiveWins(0), 1);
+  assert.equal(clampMaxActiveWins(99), 3);
+  assert.equal(clampMaxActiveWins(2.6), 3);
+  assert.equal(clampMaxActiveWins('x'), 2);
+  const dflt = parseBrowserSettings(null);
+  assert.equal(dflt.engineId, 'wikipedia');
+  assert.equal(dflt.maxActiveWins, 2);
+  assert.equal(parseBrowserSettings('not json').maxActiveWins, 2);
+  const rt = parseBrowserSettings(serializeBrowserSettings({ engineId: 'bing', maxActiveWins: 1 }));
+  assert.equal(rt.engineId, 'bing');
+  assert.equal(rt.maxActiveWins, 1);
+});
+
+test('browser-core: NavStack back/forward, dedupe, cap, forward cleared on push', () => {
+  const n = new NavStack(3);
+  assert.equal(n.current(), '');
+  assert.equal(n.back(), null);
+  assert.equal(n.forward(), null);
+  n.push('https://a.com');
+  n.push('https://a.com'); // consecutive duplicate ignored
+  n.push('https://b.com');
+  n.push('https://c.com');
+  n.push('https://d.com'); // cap 3 drops a.com
+  assert.equal(n.current(), 'https://d.com');
+  assert.equal(n.canBack, true);
+  assert.equal(n.back(), 'https://c.com');
+  assert.equal(n.back(), 'https://b.com');
+  assert.equal(n.back(), null); // a.com was dropped by the cap
+  assert.equal(n.forward(), 'https://c.com');
+  assert.equal(n.canFwd, true);
+  n.push('https://z.com'); // fresh navigation clears forward stack
+  assert.equal(n.canFwd, false);
+  assert.equal(n.current(), 'https://z.com');
+  assert.equal(n.forward(), null);
+});
+
+test('browser-core: bookmarks parse/toggle/dedupe', () => {
+  const list = parseBookmarks(JSON.stringify([
+    { name: 'A', url: 'https://a.com' },
+    { url: 'https://b.com' },
+    { name: 'A dup', url: 'https://a.com' },
+    { name: 3, url: 4 },
+    null,
+    { name: '', url: 'https://c.com' },
+  ]));
+  assert.equal(list.length, 3);
+  assert.equal(list[1].name, 'https://b.com'); // missing name -> url
+  assert.equal(isBookmarked(list, 'https://a.com'), true);
+  const added = toggleBookmark(list, 'D', 'https://d.com');
+  assert.equal(added.added, true);
+  assert.equal(added.list.length, 4);
+  assert.equal(list.length, 3); // input untouched
+  const removed = toggleBookmark(added.list, 'D', 'https://d.com');
+  assert.equal(removed.added, false);
+  assert.equal(isBookmarked(removed.list, 'https://d.com'), false);
+  assert.deepEqual(parseBookmarks('garbage'), []);
+  assert.deepEqual(parseBookmarks(null), []);
 });

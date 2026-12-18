@@ -198,8 +198,11 @@ Two browser surfaces, each honest about its engine:
   iframe sites inside floating windows. Sites that send
   `X-Frame-Options`/`frame-ancestors` refuse to embed — nothing bypasses
   that; use ⚡ Flash (Puter fetch proxy, not a real engine — never for
-  credentials) or ↗ (new tab). At most 2 windows stay loaded; older ones
-  unload to a placeholder and reload on reopen.
+  credentials) or ↗ (new tab). At most N windows stay loaded (Menu →
+  Browser: 1/2/3 active tabs, default 2); older ones unload to a
+  placeholder and reload on reopen. Navigation history, bookmarks and
+  the search engine (Wikipedia/DuckDuckGo/Google/Bing) live in the pure,
+  unit-tested `browser-core.ts` module and persist across sessions.
 
 Windows desktop has no native WebView2 shell (VisionXR's Windows side is
 the Rust host + browser UI); adding one would mean a new desktop app —
