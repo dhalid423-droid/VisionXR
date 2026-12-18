@@ -8,16 +8,15 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.net.http.SslError
 import android.os.Bundle
 import android.os.Environment
-import android.os.Message
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
-import android.webkit.FileChooserParams
 import android.webkit.PermissionRequest
 import android.webkit.SslErrorHandler
 import android.webkit.URLUtil
@@ -36,7 +35,6 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
-import androidx.activity.result.contract.ActivityResultContracts
 
 /**
  * Native in-app browser (Android System WebView, Chromium): the real
@@ -89,23 +87,9 @@ class BrowserActivity : Activity() {
     private lateinit var starButton: Button
     private lateinit var tabsButton: Button
 
-    private val fileLauncher =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            val data = result.data
-            val uris: Array<Uri>? =
-                if (result.resultCode != RESULT_OK || data == null) {
-                    null
-                } else {
-                    val clip = data.clipData
-                    if (clip != null) {
-                        Array(clip.itemCount) { clip.getItemAt(it).uri }
-                    } else {
-                        data.data?.let { arrayOf(it) }
-                    }
-                }
-            fileCallback?.onReceiveValue(uris)
-            fileCallback = null
-        }
+    // File chooser uses the classic startActivityForResult/onActivityResult
+    // pair (framework Activity has no registerForActivityResult without
+    // AndroidX, and this shell is deliberately AndroidX-free).
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -254,7 +238,12 @@ class BrowserActivity : Activity() {
             cacheMode = WebSettings.LOAD_DEFAULT
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             mediaPlaybackRequiresUserGesture = false
-            setSupportMultipleWindows(true)
+            // Popups (target=_blank / window.open) are not intercepted:
+            // WebView.getWebViewTransport is gone in recent SDKs, so there
+            // is no supported way to adopt the new window into our single
+            // WebView. Documented v1 limitation — manual tabs cover most
+            // flows; sites that hard-require popups open externally.
+            setSupportMultipleWindows(false)
             builtInZoomControls = true
             displayZoomControls = false
         }
@@ -325,8 +314,8 @@ class BrowserActivity : Activity() {
 
         override fun onReceivedSslError(
             view: WebView,
-            handler: android.webkit.SslErrorHandler,
-            error: android.webkit.SslError,
+            handler: SslErrorHandler,
+            error: SslError,
         ) {
             // Never proceed past a certificate error.
             handler.cancel()
@@ -390,7 +379,7 @@ class BrowserActivity : Activity() {
         override fun onShowFileChooser(
             webView: WebView,
             filePathCallback: ValueCallback<Array<Uri>>,
-            fileChooserParams: FileChooserParams,
+            fileChooserParams: WebChromeClient.FileChooserParams,
         ): Boolean {
             fileCallback?.onReceiveValue(null)
             fileCallback = filePathCallback
@@ -398,10 +387,11 @@ class BrowserActivity : Activity() {
                 addCategory(Intent.CATEGORY_OPENABLE)
                 type = fileChooserParams.acceptTypes.firstOrNull() ?: "*/*"
                 putExtra(Intent.EXTRA_ALLOW_MULTIPLE,
-                    fileChooserParams.mode == FileChooserParams.MODE_OPEN_MULTIPLE)
+                    fileChooserParams.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE)
             }
             return try {
-                fileLauncher.launch(intent)
+                @Suppress("DEPRECATION")
+                startActivityForResult(intent, REQUEST_FILE_CHOOSER)
                 true
             } catch (t: Throwable) {
                 fileCallback = null
@@ -409,31 +399,6 @@ class BrowserActivity : Activity() {
             }
         }
 
-        override fun onCreateWindow(
-            view: WebView,
-            isDialog: Boolean,
-            isUserGesture: Boolean,
-            resultMsg: Message,
-        ): Boolean {
-            // target=_blank / window.open: the transport needs a real
-            // WebView; load it detached, capture the first URL as a new
-            // tab, then destroy the transient. Best-effort (some popups
-            // never fire a page start — they are simply dropped).
-            val transient = WebView(this@BrowserActivity)
-            transient.webViewClient = object : WebViewClient() {
-                override fun onPageStarted(v: WebView, url: String?, favicon: android.graphics.Bitmap?) {
-                    if (!url.isNullOrBlank()) {
-                        openTab(url)
-                        v.stopLoading()
-                        v.destroy()
-                    }
-                }
-            }
-            val transport = transient.webViewTransport
-            resultMsg.obj = transport
-            resultMsg.sendToTarget()
-            return true
-        }
     }
 
     private fun hideCustomView() {
@@ -696,6 +661,25 @@ class BrowserActivity : Activity() {
     }
 
     // ------------------------------------------------------------ lifecycle
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_FILE_CHOOSER) return
+        val uris: Array<Uri>? =
+            if (resultCode != RESULT_OK || data == null) {
+                null
+            } else {
+                val clip = data.clipData
+                if (clip != null) {
+                    Array(clip.itemCount) { clip.getItemAt(it).uri }
+                } else {
+                    data.data?.let { arrayOf(it) }
+                }
+            }
+        fileCallback?.onReceiveValue(uris)
+        fileCallback = null
+    }
+
     override fun onPause() {
         super.onPause()
         webView?.onPause()
@@ -732,6 +716,7 @@ class BrowserActivity : Activity() {
 
     private companion object {
         const val HOME_URL = "https://www.google.com"
+        const val REQUEST_FILE_CHOOSER = 0xB10
         val UNSAFE_SCHEMES = listOf("javascript:", "data:", "vbscript:", "file:", "blob:")
     }
 }
