@@ -104,8 +104,8 @@ class CameraController(
             }, handler)
         }
 
-        val textureViewSurface: Surface? = preview.surface?.let { Surface(it) }
         val surfaceTexture: SurfaceTexture? = preview.surfaceTexture
+        val textureViewSurface: Surface? = surfaceTexture?.let { Surface(it) }
         if (surfaceTexture == null || textureViewSurface == null) {
             // Nothing to preview on: release what we already opened instead
             // of leaking the ImageReader and its thread until a later stop().

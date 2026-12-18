@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.Bitmap
 import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.tasks.core.BaseOptions
-import com.google.mediapipe.tasks.vision.core.FilesetResolver
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
 import com.visionxr.gesture.Landmark
@@ -34,7 +33,8 @@ class MediaPipeHandTracker(context: Context) {
     private val landmarker: HandLandmarker
 
     init {
-        val fileset = FilesetResolver.forVisionTasks(context, FilesetResolver.VisionFileset.VISION)
+        // Tasks Vision 0.10.14 has no FilesetResolver class (that arrived in
+        // later releases); createFromOptions takes the Context directly.
         val options = HandLandmarker.HandLandmarkerOptions.builder()
             .setBaseOptions(
                 BaseOptions.builder()
@@ -43,10 +43,10 @@ class MediaPipeHandTracker(context: Context) {
             )
             .setRunningMode(RunningMode.VIDEO)
             .setNumHands(2)
-            .setMinHandDetectionConfidence(0.5)
-            .setMinTrackingConfidence(0.5)
+            .setMinHandDetectionConfidence(0.5f)
+            .setMinTrackingConfidence(0.5f)
             .build()
-        landmarker = HandLandmarker.createFromOptions(fileset, options)
+        landmarker = HandLandmarker.createFromOptions(context, options)
     }
 
     /**
