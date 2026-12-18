@@ -1,0 +1,91 @@
+# SK-Vision V2 continuous integration: every layer's own suite.
+# Each job is independent so one flaky layer never masks the others.
+name: ci
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  web-ui:
+    name: TypeScript UI
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web-ui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web-ui/package-lock.json
+      - run: npm ci
+      - name: Typecheck + tests (tsc, then node --test)
+        run: npm test
+      - name: Production build
+        run: npm run build
+
+  host-rust:
+    name: Rust host
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - name: Format check
+        run: cargo fmt --manifest-path services/host-rust/Cargo.toml -- --check
+      - name: Clippy (warnings are errors)
+        run: cargo clippy --manifest-path services/host-rust/Cargo.toml -- -D warnings
+      - name: Tests
+        run: cargo test --manifest-path services/host-rust/Cargo.toml
+      - name: Release build
+        run: cargo build --release --manifest-path services/host-rust/Cargo.toml
+
+  cv-cpp:
+    name: C++ CV core
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S native/cv-cpp -B native/cv-cpp/build -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build native/cv-cpp/build --parallel
+      - name: Tests
+        run: ctest --test-dir native/cv-cpp/build --output-on-failure
+      - name: Demo runs
+        run: native/cv-cpp/build/skv_cv_demo
+
+  android-kotlin:
+    name: Android (Gradle build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/android-kotlin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+      # The MediaPipe model asset (~8 MB) is not vendored; the app degrades
+      # gracefully without it (camera + pose still work), so no download
+      # is needed just to compile.
+      - name: Assemble debug APK
+        run: gradle :app:assembleDebug --no-daemon
+      # Desktop pure-logic suite (GestureMath/PoseMath/HostClient), the
+      # same harness the README runs with kotlinc locally.
+      - name: Kotlin pure tests
+        run: |
+          curl -sLo /tmp/kotlinc.zip https://github.com/JetBrains/kotlin/releases/download/v2.2.10/kotlin-compiler-2.2.10.zip
+          unzip -q /tmp/kotlinc.zip -d /tmp/kotlinc
+          /tmp/kotlinc/kotlinc/bin/kotlinc \
+            app/src/main/java/com/skvision/gesture/GestureMath.kt \
+            app/src/main/java/com/skvision/pose/PoseMath.kt \
+            app/src/main/java/com/skvision/host/HostClient.kt \
+            pure-tests/PureTests.kt -include-runtime -d tests.jar
+          java -jar tests.jar | grep -q "ALL KOTLIN PURE TESTS PASSED"

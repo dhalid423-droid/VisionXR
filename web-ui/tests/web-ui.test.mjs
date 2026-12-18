@@ -1,0 +1,374 @@
+// Node tests for the compiled pure modules (dist/*.js).
+// Run: npm test   (tsc build happens first)
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  classifyGesture,
+  pinchRatio,
+  PinchDetector,
+  DwellClicker,
+  PalmHoldDetector,
+  CursorSmoother,
+  panelDistanceFromSpan,
+  landmarkToScreen,
+  decideMirror,
+  isPhoneLikeDevice,
+} from '../dist/gestures.js';
+import { inQuad, penDepth, resizePanelDistance, rotateAroundY, yawOf } from '../dist/geometry.js';
+import { buildSavedLayout, parseLayout, serializeLayout, RING_APPS, RING360_LAYOUT } from '../dist/panels.js';
+import { parseYouTubeId, embedUrl, ytCommand } from '../dist/youtube.js';
+import { wmoInfo, forecastUrl, nextHours } from '../dist/weather.js';
+import {
+  shouldAddStrokePoint,
+  spawnInterval,
+  balloonPopped,
+  stepParticles,
+  bestScore,
+} from '../dist/drawGame.js';
+import { preferH264 } from '../dist/cast.js';
+import { normalizeWebUrl, bookmarkName, DEFAULT_BROWSER_URL } from '../dist/browser.js';
+import { cameraAttempts, isFatalCameraError, otherFacing, facingLabel } from '../dist/camera.js';
+import { smoothLandmarks, mouseLookAngles } from '../dist/gestures.js';
+import {
+  VR_ENVS,
+  compassX,
+  pickWinSlot,
+  relativeYaw,
+  vrEnvById,
+  vrEnvShader,
+  wrapPi,
+} from '../dist/vr.js';
+
+const lm = (x, y) => ({ x, y, z: 0 });
+function baseHand(mut) {
+  const h = Array.from({ length: 21 }, () => lm(0, 0));
+  h[0] = lm(0.5, 0.9);
+  h[9] = lm(0.5, 0.5);
+  mut(h);
+  return h;
+}
+
+test('gesture classification matches C++/Rust/Kotlin thresholds', () => {
+  const open = baseHand((h) => {
+    h[4] = lm(0.25, 0.55);
+    h[6] = lm(0.38, 0.45); h[8] = lm(0.35, 0.2);
+    h[10] = lm(0.49, 0.42); h[12] = lm(0.5, 0.15);
+    h[14] = lm(0.6, 0.42); h[16] = lm(0.65, 0.2);
+    h[18] = lm(0.7, 0.48); h[20] = lm(0.8, 0.3);
+  });
+  assert.equal(classifyGesture(open), 'open_palm');
+
+  const fist = baseHand((h) => {
+    h[4] = lm(0.38, 0.6);
+    h[6] = lm(0.38, 0.38); h[8] = lm(0.4, 0.45);
+    h[10] = lm(0.49, 0.35); h[12] = lm(0.48, 0.42);
+    h[14] = lm(0.6, 0.35); h[16] = lm(0.56, 0.42);
+    h[18] = lm(0.7, 0.38); h[20] = lm(0.64, 0.45);
+  });
+  assert.equal(classifyGesture(fist), 'fist');
+
+  const pinch = baseHand((h) => {
+    h[4] = lm(0.36, 0.22);
+    h[6] = lm(0.38, 0.45); h[8] = lm(0.35, 0.2);
+    h[10] = lm(0.49, 0.42); h[12] = lm(0.5, 0.4);
+    h[14] = lm(0.6, 0.42); h[16] = lm(0.65, 0.4);
+    h[18] = lm(0.7, 0.48); h[20] = lm(0.72, 0.45);
+  });
+  assert.ok(pinchRatio(pinch) < 0.33);
+  assert.equal(classifyGesture(pinch), 'pinch');
+
+  const point = baseHand((h) => {
+    h[4] = lm(0.2, 0.6);
+    h[6] = lm(0.5, 0.45); h[8] = lm(0.5, 0.1);
+    h[10] = lm(0.52, 0.48); h[12] = lm(0.55, 0.5);
+    h[14] = lm(0.6, 0.48); h[16] = lm(0.62, 0.52);
+    h[18] = lm(0.68, 0.5); h[20] = lm(0.7, 0.55);
+  });
+  assert.equal(classifyGesture(point), 'pointing');
+});
+
+test('pinch hysteresis: starts < .33, ends > .50', () => {
+  const d = new PinchDetector();
+  assert.equal(d.update(0.4), null);
+  assert.equal(d.update(0.32), 'start');
+  assert.equal(d.update(0.4), null);
+  assert.equal(d.update(0.51), 'end');
+  assert.equal(d.isPinching, false);
+});
+
+test('dwell fires once per hover after the need time', () => {
+  const d = new DwellClicker();
+  assert.equal(d.update('play', 0.55, 0.3), false);
+  assert.equal(d.update('play', 0.55, 0.3), true);
+  assert.equal(d.update('play', 0.55, 0.3), false); // latched
+  assert.equal(d.update(null, 0.55, 0.1), false);
+  assert.equal(d.update('play', 0.55, 0.6), true); // again after losing hover
+});
+
+test('palm hold opens after 0.45s held still', () => {
+  const p = new PalmHoldDetector();
+  let r;
+  for (let i = 0; i < 5; i++) r = p.update(true, { x: 100, y: 100 }, 100, 0.1);
+  assert.equal(r.shouldOpen, false); // 0.4s accumulated (first frame sets pos)
+  r = p.update(true, { x: 100, y: 100 }, 100, 0.1);
+  assert.equal(r.shouldOpen, true);
+});
+
+test('cursor smoother snaps first, then lerps .55 / .40 pinching', () => {
+  const c = new CursorSmoother();
+  assert.deepEqual(c.point({ x: 100, y: 0 }, false), { x: 100, y: 0 });
+  const p = c.point({ x: 200, y: 0 }, false);
+  assert.ok(Math.abs(p.x - 155) < 1e-9);
+});
+
+test('geometry: inQuad, penDepth clamp, panel resize, yaw round-trip', () => {
+  assert.equal(inQuad(5, 5, [[0, 0], [10, 0], [10, 10], [0, 10]]), true);
+  assert.equal(inQuad(15, 5, [[0, 0], [10, 0], [10, 10], [0, 10]]), false);
+  assert.equal(penDepth(1000), 450); // clamped low
+  assert.equal(penDepth(40), 1700); // clamped high: 110000/40 > 1700
+  assert.equal(resizePanelDistance(10000, 2), 3000);
+  assert.equal(resizePanelDistance(100, 1), 420);
+  const v = { x: 0, y: 0, z: -1000 };
+  const back = rotateAroundY(v, -yawOf(v));
+  assert.ok(Math.abs(back.z + 1000) < 1e-9);
+});
+
+test('two-hand span: spreading hands brings panel closer', () => {
+  assert.equal(panelDistanceFromSpan(200, 100, 1000), 500);
+  assert.equal(panelDistanceFromSpan(0, 0, 1000), 1000);
+});
+
+test('landmarkToScreen cover-fit centre', () => {
+  const p = landmarkToScreen({ x: 0.5, y: 0.5 }, 1280, 720, 400, 800);
+  assert.ok(Math.abs(p.x - 200) < 1e-9 && Math.abs(p.y - 400) < 1e-9);
+});
+
+test('landmarkToScreen mirrored flips x around the view centre', () => {
+  const raw = landmarkToScreen({ x: 0.25, y: 0.5 }, 1280, 720, 400, 800);
+  const mir = landmarkToScreen({ x: 0.25, y: 0.5 }, 1280, 720, 400, 800, true);
+  // Mirrored point is the horizontal mirror image of the raw point.
+  assert.ok(Math.abs(mir.x - (400 - raw.x)) < 1e-9, `mirrored ${mir.x} vs ${400 - raw.x}`);
+  assert.equal(mir.y, raw.y);
+  // Default (unmirrored) behaviour unchanged.
+  const def = landmarkToScreen({ x: 0.25, y: 0.5 }, 1280, 720, 400, 800);
+  assert.equal(def.x, raw.x);
+});
+
+test('decideMirror: laptop front cam mirrors, phone back cam stays raw (default)', () => {
+  // Laptop (phoneLike=false): ALWAYS mirror — front webcam, whatever
+  // facingMode it misreports. This is the reported bug case.
+  assert.equal(decideMirror('user', false), true);
+  assert.equal(decideMirror('environment', false), true); // misreported PC webcam
+  assert.equal(decideMirror('back', false), true);
+  assert.equal(decideMirror(undefined, false), true);
+  assert.equal(decideMirror('', false), true);
+  // Phone (phoneLike=true): front selfie mirrors, back/default stays raw.
+  assert.equal(decideMirror('user', true), true);
+  assert.equal(decideMirror('environment', true), false);
+  assert.equal(decideMirror('back', true), false);
+  assert.equal(decideMirror(undefined, true), false);
+});
+
+test('isPhoneLikeDevice: touchscreen laptop is NOT a phone', () => {
+  const winUA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36';
+  const iphoneUA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148';
+  const androidUA = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36';
+  assert.equal(isPhoneLikeDevice(winUA, false, false), false); // laptop, fine pointer
+  assert.equal(isPhoneLikeDevice(winUA, true, false), false); // touchscreen laptop, big screen
+  assert.equal(isPhoneLikeDevice(iphoneUA, true, true), true);
+  assert.equal(isPhoneLikeDevice(androidUA, true, true), true);
+});
+
+test('youtube parsing + embed + command', () => {
+  assert.equal(parseYouTubeId('https://www.youtube.com/watch?v=aqz-KE-bpKQ'), 'aqz-KE-bpKQ');
+  assert.equal(parseYouTubeId('https://youtu.be/aqz-KE-bpKQ?t=9'), 'aqz-KE-bpKQ');
+  assert.equal(parseYouTubeId('aqz-KE-bpKQ'), 'aqz-KE-bpKQ');
+  assert.equal(parseYouTubeId('not a link'), null);
+  assert.ok(embedUrl('aqz-KE-bpKQ', 'http://localhost:18765').includes('origin=http%3A%2F%2Flocalhost%3A18765'));
+  assert.equal(ytCommand('playVideo'), '{"event":"command","func":"playVideo","args":[]}');
+});
+
+test('weather WMO bands + next hours', () => {
+  assert.equal(wmoInfo(0).label, 'Clear');
+  assert.equal(wmoInfo(3).label, 'Cloudy');
+  assert.equal(wmoInfo(61).label, 'Rain');
+  assert.equal(wmoInfo(95).label, 'Thunderstorm');
+  assert.ok(forecastUrl(11, 77).includes('api.open-meteo.com'));
+  const times = ['2026-12-15T10:00', '2026-12-15T11:00', '2026-12-15T12:00', '2026-12-15T13:00'];
+  const hrs = nextHours(times, [0, 1, 2, 3], [20, 21, 22, 23], times[1], 2);
+  assert.equal(hrs.length, 2);
+  assert.equal(hrs[0].hour, '12h');
+  assert.equal(hrs[0].tempC, 22);
+});
+
+test('draw/game helpers', () => {
+  assert.equal(shouldAddStrokePoint({ x: 0, y: 0 }, { x: 2, y: 0 }), false);
+  assert.equal(shouldAddStrokePoint({ x: 0, y: 0 }, { x: 4, y: 0 }), true);
+  assert.ok(Math.abs(spawnInterval(0) - 0.95) < 1e-9);
+  assert.equal(spawnInterval(1000), 0.45);
+  assert.equal(balloonPopped({ x: 10, y: 10, r: 20 }, [{ x: 12, y: 10 }]), true);
+  assert.equal(balloonPopped({ x: 10, y: 10, r: 20 }, [{ x: 100, y: 10 }]), false);
+  let parts = [{ x: 0, y: 0, vx: 0, vy: 0, life: 0.5, maxLife: 0.6, color: '#fff' }];
+  parts = stepParticles(parts, 0.1);
+  assert.equal(parts.length, 1);
+  assert.ok(parts[0].vy > 0); // gravity pulls down (+y)
+  assert.equal(bestScore(3, 7), 7);
+  assert.equal(bestScore(9, 7), 9);
+});
+
+test('layout serialize/parse round-trip + garbage tolerance', () => {
+  const saved = buildSavedLayout({
+    world: 'space',
+    ytId: 'aqz-KE-bpKQ',
+    webUrl: 'https://example.com',
+    homeYaw: 0.5,
+    panels: [{ id: 'vid', pos: { x: 0, y: 0, z: -1950 }, dist: 1950, hidden: false }],
+    objs: [],
+  });
+  const parsed = parseLayout(serializeLayout(saved));
+  assert.equal(parsed.world, 'space');
+  assert.equal(parsed.yt, 'aqz-KE-bpKQ');
+  assert.equal(parsed.panels.vid.d, 1950);
+  assert.equal(parseLayout('not json'), null);
+  assert.equal(parseLayout(null), null);
+});
+
+test('round menu = Weather + Time + Browser (same menu as the clock)', () => {
+  assert.deepEqual(RING_APPS.map((a) => a.name), ['Weather', 'Time', 'Browser']);
+  assert.deepEqual(RING_APPS.map((a) => a.action), ['wxHere', 'clockHere', 'webHere']);
+});
+
+test('360° ring: all fixed panels placed once around the user', () => {
+  const ids = RING360_LAYOUT.map((s) => s.id);
+  assert.equal(new Set(ids).size, ids.length);
+  for (const id of ['vid', 'info', 'web', 'clock', 'wx', 'stocks', 'sp', 'ps']) {
+    assert.ok(ids.includes(id), `${id} is on the 360 ring`);
+  }
+  const yaws = RING360_LAYOUT.map((s) => wrapPi(s.yaw));
+  assert.ok(yaws.some((y) => y > 2.5), 'something sits behind the user');
+  assert.ok(yaws.some((y) => y < -2.5), 'something sits on the far right');
+});
+
+test('360° environment catalog: default Aurora, real room = camera pass', () => {
+  assert.equal(VR_ENVS.length, 5);
+  assert.equal(vrEnvById(null).id, 'aurora');
+  assert.equal(vrEnvById('nope').id, 'aurora');
+  assert.equal(vrEnvById('pass').id, 'pass');
+  assert.equal(vrEnvShader('pass'), 0);
+  assert.notEqual(vrEnvShader('space'), 0);
+});
+
+test('compass maths: left is left, right is right, behind wraps', () => {
+  assert.ok(Math.abs(relativeYaw(0, -1, -1, 0) - Math.PI / 2) < 1e-9); // target left
+  assert.ok(Math.abs(relativeYaw(0, -1, 1, 0) + Math.PI / 2) < 1e-9); // target right
+  assert.ok(Math.abs(compassX(Math.PI / 2) - 0.25) < 1e-9);
+  assert.ok(Math.abs(compassX(-Math.PI / 2) - 0.75) < 1e-9);
+  assert.equal(compassX(0), 0.5);
+  assert.ok(Math.abs(wrapPi(Math.PI * 3) + Math.PI) < 1e-9);
+});
+
+test('open-anything windows: next free 360° slot, never on top', () => {
+  assert.equal(pickWinSlot([]), 0);
+  assert.ok(Math.abs(pickWinSlot([0]) - 0.62) < 1e-9);
+  const many = [0, 0.62, -0.62, 1.24, -1.24];
+  const slot = pickWinSlot(many);
+  for (const e of many) assert.ok(Math.abs(wrapPi(slot - e)) >= 0.48);
+});
+
+test('saved 360° windows + environment survive a layout round-trip', () => {
+  const saved = buildSavedLayout({
+    world: 'vr',
+    ytId: '',
+    webUrl: '',
+    homeYaw: 0,
+    panels: [],
+    objs: [],
+    wins: [{ url: 'https://example.com', pos: { x: 0, y: 0, z: -1200 }, dist: 1200, title: 'Example' }],
+    vrEnv: 'sunset',
+  });
+  const parsed = parseLayout(serializeLayout(saved));
+  assert.equal(parsed.world, 'vr');
+  assert.equal(parsed.vrEnv, 'sunset');
+  assert.equal(parsed.wins.length, 1);
+  assert.equal(parsed.wins[0].u, 'https://example.com');
+  assert.equal(parsed.wins[0].d, 1200);
+  assert.equal(parsed.wins[0].t, 'Example');
+  const bad = parseLayout(JSON.stringify({ version: 2, wins: [{ u: 3 }, { u: 'ok', p: [0, 0, -1] }] }));
+  assert.equal(bad.wins.length, 1);
+  assert.equal(bad.wins[0].u, 'ok');
+});
+
+test('browser URL normalization: sites, localhost apps, search', () => {
+  assert.equal(normalizeWebUrl('example.com'), 'https://example.com');
+  assert.equal(normalizeWebUrl('https://x.com/a'), 'https://x.com/a');
+  assert.equal(normalizeWebUrl('http://127.0.0.1:5678/'), 'http://127.0.0.1:5678/');
+  assert.equal(normalizeWebUrl('127.0.0.1:5678'), 'http://127.0.0.1:5678');
+  assert.equal(normalizeWebUrl('localhost:3000/app'), 'http://localhost:3000/app');
+  assert.equal(normalizeWebUrl(''), DEFAULT_BROWSER_URL);
+  assert.equal(normalizeWebUrl('/browser-app/index.html'), 'browser-app/index.html');
+  assert.equal(normalizeWebUrl('browser-app/index.html?url=x'), 'browser-app/index.html?url=x');
+  assert.ok(normalizeWebUrl('hello world').includes('wikipedia.org/w/index.php?search=hello%20world'));
+  assert.equal(bookmarkName('https://www.youtube.com/watch?v=x'), 'www.youtube.com/watch');
+});
+
+test('smoothLandmarks damps jitter but follows steady motion', () => {
+  const a = [{ x: 0.5, y: 0.5, z: 0 }];
+  const b = [{ x: 0.6, y: 0.5, z: 0 }];
+  const s = smoothLandmarks(a, b, 0.55);
+  assert.ok(Math.abs(s[0].x - 0.555) < 1e-9);
+  assert.deepEqual(smoothLandmarks(null, b), b);
+  assert.deepEqual(smoothLandmarks(a, b, 1), b);
+});
+
+test('mouseLookAngles: right looks right, up looks up, clamped', () => {
+  assert.deepEqual(mouseLookAngles(0, 0), { yaw: 0, pitch: 0 });
+  const right = mouseLookAngles(1, 0);
+  assert.ok(right.yaw < 0); // negative Y yaw turns heading right
+  const up = mouseLookAngles(0, -1);
+  assert.ok(up.pitch > 0);
+  assert.equal(mouseLookAngles(5, 5).yaw, -0.55);
+  assert.equal(mouseLookAngles(5, 5).pitch, -0.32);
+});
+
+test('preferH264 moves H264 payload types first in m=video', () => {
+  const sdp = [
+    'v=0',
+    'm=video 9 UDP/TLS/RTP/SAVPF 96 97 98',
+    'a=rtpmap:96 VP8/90000',
+    'a=rtpmap:97 H264/90000',
+    'a=rtpmap:98 rtx/90000',
+  ].join('\r\n');
+  const out = preferH264(sdp);
+  assert.ok(out.includes('m=video 9 UDP/TLS/RTP/SAVPF 97 96 98'));
+  assert.equal(preferH264('v=0\r\nm=audio 9 x\r\n'), 'v=0\r\nm=audio 9 x\r\n');
+});
+
+test('cameraAttempts: preferred lens first, other lens second, bare request last', () => {
+  const back = cameraAttempts('environment');
+  assert.equal(back.length, 3);
+  assert.deepEqual(back[0].facingMode, { ideal: 'environment' });
+  assert.deepEqual(back[1].facingMode, { ideal: 'user' });
+  assert.equal(back[2].facingMode, undefined);
+  // A single-lens device must still be able to fall back to the bare request.
+  assert.ok(back.every((c) => !c.width?.exact && !c.height?.exact));
+  const front = cameraAttempts('user');
+  assert.deepEqual(front[0].facingMode, { ideal: 'user' });
+});
+
+test('isFatalCameraError: permission errors are fatal, the rest are retryable', () => {
+  assert.equal(isFatalCameraError('NotAllowedError'), true);
+  assert.equal(isFatalCameraError('SecurityError'), true);
+  assert.equal(isFatalCameraError('NotFoundError'), false);
+  assert.equal(isFatalCameraError('OverconstrainedError'), false);
+  assert.equal(isFatalCameraError('NotReadableError'), false);
+  assert.equal(isFatalCameraError('AbortError'), false);
+  assert.equal(isFatalCameraError(undefined), false);
+});
+
+test('otherFacing / facingLabel: both lenses round-trip', () => {
+  assert.equal(otherFacing('environment'), 'user');
+  assert.equal(otherFacing('user'), 'environment');
+  assert.equal(facingLabel('environment'), 'back');
+  assert.equal(facingLabel('user'), 'front');
+});

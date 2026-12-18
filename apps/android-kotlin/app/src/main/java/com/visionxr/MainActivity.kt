@@ -1,0 +1,328 @@
+package com.visionxr
+
+import android.Manifest
+import android.app.Activity
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.ImageFormat
+import android.graphics.Rect
+import android.graphics.YuvImage
+import android.media.Image
+import android.os.Bundle
+import android.os.SystemClock
+import android.view.Gravity
+import android.view.TextureView
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.TextView
+import com.visionxr.camera.CameraController
+import com.visionxr.cv.CvNative
+import com.visionxr.gesture.GestureMath
+import com.visionxr.hand.MediaPipeHandTracker
+import com.visionxr.host.HostClient
+import com.visionxr.pose.ArPoseProvider
+import com.visionxr.pose.SensorPoseProvider
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.Executors
+
+/**
+ * VisionXR V2 Android shell: Camera2 passthrough + MediaPipe hands +
+ * C++ (JNI) / Kotlin gesture classification + Rust host reporting.
+ *
+ * Programmatic UI (no XML layout) to keep the module dependency-light:
+ * framework views only, no AndroidX.
+ *
+ * Android-framework code — first compile happens in Android Studio with
+ * an installed SDK platform (see README). The pure logic it calls
+ * (GestureMath, PoseMath, HostClient parsing) is desktop-test-covered.
+ */
+class MainActivity : Activity() {
+
+    private lateinit var textureView: TextureView
+    private lateinit var statusView: TextView
+    private var camera: CameraController? = null
+    private var tracker: MediaPipeHandTracker? = null
+    private var trackerError: String? = null
+    private lateinit var poseProvider: SensorPoseProvider
+    private lateinit var arProvider: ArPoseProvider
+    private val executor = Executors.newSingleThreadExecutor()
+    private var lastFrameMs = 0L
+    private var cameraStarted = false
+
+    // Rust host on the laptop, same Wi-Fi. Start it with --host 0.0.0.0.
+    // The address can be overridden at launch (see DEFAULT_HOST_URL).
+    private lateinit var hostClient: HostClient
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        hostClient = HostClient(intent?.getStringExtra("host") ?: DEFAULT_HOST_URL)
+
+        textureView = TextureView(this)
+        statusView = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.argb(160, 0, 0, 0))
+            textSize = 14f
+            setPadding(24, 16, 24, 16)
+            text = "VisionXR — starting…"
+        }
+
+        val root = FrameLayout(this).apply {
+            addView(textureView, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            addView(statusView, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+        }
+        setContentView(root)
+
+        arProvider = ArPoseProvider(this)
+        var lastPoseStatusMs = 0L
+        poseProvider = SensorPoseProvider(this) { q ->
+            // Pose is consumed by the (future) spatial layer; the status
+            // line is just a heartbeat, so throttle it to 4 Hz.
+            val now = SystemClock.uptimeMillis()
+            if (now - lastPoseStatusMs >= 250) {
+                lastPoseStatusMs = now
+                updateStatus("pose quat x=${"%.2f".format(q.x)} y=${"%.2f".format(q.y)} z=${"%.2f".format(q.z)} w=${"%.2f".format(q.w)}")
+            }
+        }
+
+        textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(surface: android.graphics.SurfaceTexture, w: Int, h: Int) {
+                ensureCameraPermissionThenStart()
+            }
+
+            override fun onSurfaceTextureSizeChanged(surface: android.graphics.SurfaceTexture, w: Int, h: Int) = Unit
+            override fun onSurfaceTextureDestroyed(surface: android.graphics.SurfaceTexture): Boolean = true
+            override fun onSurfaceTextureUpdated(surface: android.graphics.SurfaceTexture) = Unit
+        }
+
+        // Hand tracker is created eagerly here: a missing model asset
+        // degrades to "camera only" via the catch instead of a crash loop.
+        try {
+            tracker = MediaPipeHandTracker(this)
+        } catch (t: Throwable) {
+            trackerError = t.message ?: t.javaClass.simpleName
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        poseProvider.start()
+        // Camera was closed in onPause; reopen if the surface is still alive.
+        if (textureView.isAvailable) ensureCameraPermissionThenStart()
+    }
+
+    override fun onPause() {
+        poseProvider.stop()
+        // Release the camera so it is not held while the app is in the
+        // background (battery, camera lock for other apps, Android may
+        // revoke it anyway on idle).
+        camera?.stop()
+        camera = null
+        cameraStarted = false
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        camera?.stop()
+        camera = null
+        tracker?.close()
+        arProvider.close()
+        executor.shutdownNow()
+        super.onDestroy()
+    }
+
+    // ------------------------------------------------------------ permission
+    private fun ensureCameraPermissionThenStart() {
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            startCamera()
+        } else {
+            requestPermissions(arrayOf(Manifest.permission.CAMERA), REQUEST_CAMERA)
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_CAMERA) {
+            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) startCamera()
+            else updateStatus("Camera permission denied — VisionXR needs the back camera.")
+        }
+    }
+
+    private fun startCamera() {
+        if (cameraStarted) return
+        cameraStarted = true
+        camera = CameraController(this) { image -> onAnalysisFrame(image) }
+        camera?.start(textureView)
+        val ar = arProvider.checkAvailability()
+        updateStatus(
+            buildString {
+                append("Camera on. ")
+                if (tracker == null) append("Hand model unavailable (${trackerError ?: "?"}). ")
+                append(
+                    when (ar) {
+                        is ArPoseProvider.Availability.Available -> "ARCore available."
+                        is ArPoseProvider.Availability.Unavailable -> "Sensor pose only (${ar.reason})."
+                    },
+                )
+            },
+        )
+    }
+
+    // ------------------------------------------------------------ frame loop
+    private fun onAnalysisFrame(image: Image) {
+        var bitmap: Bitmap? = null
+        try {
+            // Rotate the frame upright for the portrait activity: the sensor
+            // is mounted landscape, and MediaPipe on a sideways image tracks
+            // badly or not at all.
+            bitmap = imageToBitmap(image, camera?.frameRotationDegrees ?: 0)
+        } catch (t: Throwable) {
+            // Conversion hiccup on one frame must not kill the pipeline.
+        } finally {
+            image.close()
+        }
+        val bmp = bitmap ?: return
+        val tracker = this.tracker ?: run {
+            bmp.recycle()
+            return
+        }
+        // MediaPipe VIDEO mode needs strictly increasing timestamps.
+        val now = SystemClock.uptimeMillis()
+        val ts = if (now <= lastFrameMs) lastFrameMs + 1 else now
+        lastFrameMs = ts
+
+        // detect() consumes the bitmap synchronously; recycle exactly once
+        // afterwards, whether it returned results or threw.
+        val hands = try {
+            tracker.detect(bmp, ts)
+        } catch (t: Throwable) {
+            emptyList()
+        } finally {
+            bmp.recycle()
+        }
+        if (hands.isEmpty()) {
+            updateStatus("Show your hand to the back camera")
+            return
+        }
+
+        val hand = hands.first()
+        val flat = GestureMath.toFlatArray(hand.landmarks)
+        val kotlinGesture = GestureMath.classify(hand.landmarks)
+        val nativeGesture = CvNative.classifyOrFallback(flat)
+        val nativeRatio = CvNative.pinchRatioOrFallback(flat)
+
+        updateStatus(
+            "Hands: ${hands.size} (${hand.handedness}) · gesture=$nativeGesture " +
+                "(kotlin=$kotlinGesture) · pinch=${"%.3f".format(nativeRatio)} · " +
+                "native=${CvNative.isAvailable}",
+        )
+
+        // Report to the Rust host off the camera thread.
+        try {
+            executor.execute {
+                val reply = hostClient.postHand(flat)
+                val remote = HostClient.extractGesture(reply)
+                if (remote != null && remote != nativeGesture.name.lowercase()) {
+                    updateStatus("Host disagrees: rust=$remote kotlin/native=$nativeGesture")
+                }
+            }
+        } catch (t: java.util.concurrent.RejectedExecutionException) {
+            // Activity is being destroyed; drop this frame's report.
+        }
+    }
+
+    private fun updateStatus(text: String) {
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed) statusView.text = text
+        }
+    }
+
+    companion object {
+        private const val REQUEST_CAMERA = 42
+        // Default laptop host address. Override per device without a rebuild:
+        //   adb shell am start -n com.visionxr/.MainActivity --es host http://192.168.1.23:18765
+        // The Rust host must run with --host 0.0.0.0 to accept LAN connections.
+        private const val DEFAULT_HOST_URL = "http://192.168.1.10:18765"
+    }
+}
+
+// ------------------------------------------------------------ YUV -> Bitmap
+/**
+ * Minimal YUV_420_888 -> Bitmap via NV21 + YuvImage JPEG round-trip.
+ *
+ * NV21 interleaves V then U. YUV_420_888 does NOT guarantee the plane order
+ * (plane[1] is U and plane[2] is V on most devices, but the spec only
+ * guarantees pixelStride 1 for Y and 2 for one chroma plane, 1 for the
+ * other) - so the chroma planes are identified by pixelStride, not by index.
+ * Each plane is indexed with its OWN rowStride/pixelStride, and every read
+ * is bounded by that plane's buffer limit (a rowStride-padded final row has
+ * fewer valid bytes than rowStride implies - indexing past it throws).
+ * [rotationDegrees] rotates the decoded bitmap upright (the camera sensor is
+ * mounted landscape while this activity is portrait).
+ */
+private fun imageToBitmap(image: Image, rotationDegrees: Int = 0): Bitmap? {
+    val width = image.width
+    val height = image.height
+    val nv21 = ByteArray(width * height * 3 / 2)
+    val yPlane = image.planes[0]
+
+    // --- Y plane: copy row by row, honouring rowStride padding.
+    val yBuf = yPlane.buffer
+    yBuf.position(0)
+    val yLimit = yBuf.limit()
+    var yOut = 0
+    for (row in 0 until height) {
+        val rowStart = row * yPlane.rowStride
+        if (rowStart + width > yLimit) break
+        yBuf.position(rowStart)
+        yBuf.get(nv21, yOut, width)
+        yOut += width
+    }
+
+    // --- Chroma: find the U and V planes by their pixel strides.
+    val p1 = image.planes[1]
+    val p2 = image.planes[2]
+    val uPlane: Image.Plane
+    val vPlane: Image.Plane
+    if (p1.pixelStride == 2 && p2.pixelStride == 1) {
+        uPlane = p1; vPlane = p2
+    } else if (p2.pixelStride == 2 && p1.pixelStride == 1) {
+        uPlane = p2; vPlane = p1
+    } else {
+        // Both stride 2 (fully interleaved NV12/NV21-style): plane[1] is U,
+        // plane[2] is V by convention on Android devices.
+        uPlane = p1; vPlane = p2
+    }
+    val uBuf = uPlane.buffer
+    val vBuf = vPlane.buffer
+    uBuf.position(0)
+    vBuf.position(0)
+    val uLimit = uBuf.limit()
+    val vLimit = vBuf.limit()
+    var uvOut = width * height
+    for (row in 0 until height / 2) {
+        val uRow = row * uPlane.rowStride
+        val vRow = row * vPlane.rowStride
+        for (col in 0 until width / 2) {
+            if (uvOut + 1 >= nv21.size) break
+            val uIdx = uRow + col * uPlane.pixelStride
+            val vIdx = vRow + col * vPlane.pixelStride
+            if (uIdx >= uLimit || vIdx >= vLimit) break
+            nv21[uvOut++] = vBuf.get(vIdx) // V first (NV21)
+            nv21[uvOut++] = uBuf.get(uIdx) // then U
+        }
+    }
+
+    val yuv = YuvImage(nv21, ImageFormat.NV21, width, height, null)
+    val baos = ByteArrayOutputStream()
+    yuv.compressToJpeg(Rect(0, 0, width, height), 85, baos)
+    val decoded = BitmapFactory.decodeByteArray(baos.toByteArray(), 0, baos.size()) ?: return null
+    if (rotationDegrees == 0) return decoded
+    val m = android.graphics.Matrix().apply { postRotate(rotationDegrees.toFloat()) }
+    val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, m, true)
+    if (rotated !== decoded) decoded.recycle()
+    return rotated
+}

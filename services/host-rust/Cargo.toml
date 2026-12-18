@@ -1,0 +1,15 @@
+[package]
+name = "visionxr-host"
+version = "2.0.0"
+edition = "2021"
+description = "VisionXR V2 laptop host: static web server, gesture API, cast signaling relay"
+license = "MIT"
+
+# Intentionally dependency-free (std only): low memory, fast cold start,
+# builds offline. The HTTP surface is small and fixed (see README), so a
+# full framework is not needed.
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = true

@@ -1,0 +1,10 @@
+# Build artifacts (rebuild with the commands in README.md)
+native/cv-cpp/build/
+services/host-rust/target/
+web-ui/node_modules/
+web-ui/dist/
+apps/android-kotlin/.gradle/
+apps/android-kotlin/app/build/
+apps/android-kotlin/app/src/main/assets/hand_landmarker.task
+apps/android-kotlin/local.properties
+*.user
