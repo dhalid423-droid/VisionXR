@@ -57,7 +57,7 @@ jobs:
       - name: Tests
         run: ctest --test-dir native/cv-cpp/build --output-on-failure
       - name: Demo runs
-        run: native/cv-cpp/build/skv_cv_demo
+        run: native/cv-cpp/build/visionxr_cv_demo
 
   android-kotlin:
     name: Android (Gradle build)
@@ -72,6 +72,12 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          # Pinned to the version the AGP 9.1.0 / Kotlin 2.2.10 plugin pins
+          # were developed against (see root build.gradle.kts). Unpinned
+          # latest Gradle (9.9.x) breaks KGP 2.2.10 with a duplicate
+          # 'kotlin' extension error at configuration time.
+          gradle-version: 9.3.1
       # The MediaPipe model asset (~8 MB) is not vendored; the app degrades
       # gracefully without it (camera + pose still work), so no download
       # is needed just to compile.
@@ -84,8 +90,8 @@ jobs:
           curl -sLo /tmp/kotlinc.zip https://github.com/JetBrains/kotlin/releases/download/v2.2.10/kotlin-compiler-2.2.10.zip
           unzip -q /tmp/kotlinc.zip -d /tmp/kotlinc
           /tmp/kotlinc/kotlinc/bin/kotlinc \
-            app/src/main/java/com/skvision/gesture/GestureMath.kt \
-            app/src/main/java/com/skvision/pose/PoseMath.kt \
-            app/src/main/java/com/skvision/host/HostClient.kt \
+            app/src/main/java/com/visionxr/gesture/GestureMath.kt \
+            app/src/main/java/com/visionxr/pose/PoseMath.kt \
+            app/src/main/java/com/visionxr/host/HostClient.kt \
             pure-tests/PureTests.kt -include-runtime -d tests.jar
           java -jar tests.jar | grep -q "ALL KOTLIN PURE TESTS PASSED"
