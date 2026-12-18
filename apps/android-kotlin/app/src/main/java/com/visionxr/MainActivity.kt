@@ -2,6 +2,7 @@ package com.visionxr
 
 import android.Manifest
 import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -15,8 +16,10 @@ import android.os.SystemClock
 import android.view.Gravity
 import android.view.TextureView
 import android.view.ViewGroup
+import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.TextView
+import com.visionxr.browser.BrowserActivity
 import com.visionxr.camera.CameraController
 import com.visionxr.cv.CvNative
 import com.visionxr.gesture.GestureMath
@@ -73,6 +76,16 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             addView(statusView, FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+            // Native WebView browser (immersive activity over the spatial shell).
+            val browserBtn = Button(this@MainActivity).apply {
+                text = "🌐 Browser"
+                setOnClickListener {
+                    startActivity(Intent(this@MainActivity, BrowserActivity::class.java))
+                }
+            }
+            addView(browserBtn, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END).apply { setMargins(0, 24, 24, 0) })
         }
         setContentView(root)
 

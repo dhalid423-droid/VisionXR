@@ -29,6 +29,14 @@
             </intent-filter>
         </activity>
 
+        <!-- Native WebView browser: immersive activity over the spatial
+             shell (WebView cannot be composited into the camera view
+             without per-frame pixel copying). Not exported: only this app. -->
+        <activity
+            android:name=".browser.BrowserActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+
         <!-- ARCore is optional: sensor pose is the fallback everywhere. -->
         <meta-data
             android:name="com.google.ar.core"
