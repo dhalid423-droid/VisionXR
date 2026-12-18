@@ -762,7 +762,7 @@
         const newTabGlobalBtn = document.getElementById('newTabBtn');
         if (newTabGlobalBtn) newTabGlobalBtn.onclick = () => createTab(); // No URL, uses defaultHomepageUrl
         
-        // SK Vision: open a page passed as ?url=... (used by floating 360°
+        // Open a page passed as ?url=... (used by floating 360°
         // windows' ⚡ Flash button so the requested URL loads immediately).
         const startParam = new URLSearchParams(window.location.search).get('url');
         createTab(startParam && startParam.trim() ? startParam.trim() : undefined);
