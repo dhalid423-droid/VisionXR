@@ -17,7 +17,11 @@ param(
   [int]$Port = 18765,
   [switch]$NoTunnel,
   [switch]$SkipBuild,
-  [switch]$NoQr
+  [switch]$NoQr,
+  # Optional pairing token: when set, the host requires it (header
+  # x-visionxr-token) for /api/* — use when exposing via a public tunnel.
+  # On the phone append ?castToken=<token> to the URL once; the app stores it.
+  [string]$CastToken = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -136,14 +140,14 @@ if (Test-Health $localUrl 3) {
   # restart it on 0.0.0.0 when either check fails.
   $listen = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
   $lanBound = [bool]($listen | Where-Object { $_.LocalAddress -in @('0.0.0.0', '::') })
-  if ($lanBound -and (Test-App $localUrl 6)) {
+  if ($lanBound -and (Test-App $localUrl 6) -and -not $CastToken) {
     $reuseHost = $true
     Write-Host "[2/3] Host already running on 0.0.0.0:$Port" -ForegroundColor Green
   } else {
     $ownerPid = ($listen | Select-Object -First 1).OwningProcess
     $ownerProc = if ($ownerPid) { Get-Process -Id $ownerPid -ErrorAction SilentlyContinue } else { $null }
     if ($ownerProc -and $ownerProc.ProcessName -eq 'visionxr-host') {
-      Write-Host "[2/3] Restarting host on 0.0.0.0:$Port (old one was localhost-only or served no UI)..." -ForegroundColor Cyan
+      Write-Host "[2/3] Restarting host on 0.0.0.0:$Port (old one was localhost-only, served no UI, or a cast token was requested)..." -ForegroundColor Cyan
       Stop-Process -Id $ownerProc.Id -Force -ErrorAction SilentlyContinue
       for ($i = 0; $i -lt 24 -and (Test-Health $localUrl 1); $i++) { Start-Sleep -Milliseconds 250 }
     }
@@ -154,8 +158,10 @@ if (-not $reuseHost -and -not (Test-Health $localUrl 2)) {
   # No --root here: Start-Process joins arguments with spaces, so a root path
   # containing spaces ("...\AI studio\...") gets split. WorkingDirectory
   # makes the host pick <cwd>\web-ui\dist as its default root.
+  $hostArgs = @('--host', '0.0.0.0', '--port', "$Port")
+  if ($CastToken) { $hostArgs += @('--token', $CastToken) }
   $hostProc = Start-Process -FilePath $HostExe `
-    -ArgumentList '--host', '0.0.0.0', '--port', "$Port" `
+    -ArgumentList $hostArgs `
     -WorkingDirectory $Root -WindowStyle Hidden -PassThru
   $ok = $false
   for ($i = 0; $i -lt 30; $i++) {
@@ -165,6 +171,9 @@ if (-not $reuseHost -and -not (Test-Health $localUrl 2)) {
   }
   if (-not $ok) { throw "Host did not start on port $Port" }
   Write-Host "      Host ready (PID $($hostProc.Id))" -ForegroundColor Green
+  if ($CastToken) {
+    Write-Host "      Cast token ON: phone-e URL-er seshe ?castToken=<token> jog korun (ekbar), /api/* lock thakbe." -ForegroundColor Yellow
+  }
 }
 if (-not (Test-App $localUrl 6)) {
   throw "Host answers /healthz but does not serve the web UI at $localUrl (web-ui/dist missing or wrong root)"

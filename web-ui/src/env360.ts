@@ -104,6 +104,7 @@ export interface VrSky {
   setEnv(id: VrEnvId): void;
   render(camera: any): void;
   setSize(width: number, height: number): void;
+  setPixelRatio(ratio: number): void;
   dispose(): void;
 }
 
@@ -118,6 +119,8 @@ export function createVrSky(canvas: HTMLCanvasElement, pixelRatio = 1): VrSky | 
     });
     // The sky is soft gradients and slow clouds: rendering it at a fraction
     // of the CSS resolution is invisible but saves a lot of phone fill-rate.
+    let lastW = 1;
+    let lastH = 1;
     renderer.setPixelRatio(Math.min(1, Math.max(0.5, pixelRatio)));
     const scene = new THREE.Scene();
     const cam = new THREE.PerspectiveCamera(66, 1, 1, 20000);
@@ -149,9 +152,15 @@ export function createVrSky(canvas: HTMLCanvasElement, pixelRatio = 1): VrSky | 
         renderer.render(scene, cam);
       },
       setSize(width: number, height: number): void {
+        lastW = width;
+        lastH = height;
         renderer.setSize(width, height, false);
         cam.aspect = width / Math.max(height, 1);
         cam.updateProjectionMatrix();
+      },
+      setPixelRatio(ratio: number): void {
+        renderer.setPixelRatio(Math.min(1, Math.max(0.5, ratio)));
+        renderer.setSize(lastW, lastH, false);
       },
       dispose(): void {
         mesh.geometry.dispose();

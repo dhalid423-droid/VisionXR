@@ -53,7 +53,23 @@ import {
 } from './panels.js';
 import { embedUrl, isYouTubeOrigin, parseYouTubeId, ytCommand, YT_PLAYING } from './youtube.js';
 import { forecastUrl, nextHours, wmoInfo } from './weather.js';
-import { BROWSER_SHORTCUTS, bookmarkName, normalizeWebUrl } from './browser.js';
+import {
+  BROWSER_SHORTCUTS,
+  bookmarkName,
+  normalizeWebUrl,
+  defaultHostAddr,
+  resolveServiceUrl,
+  pickSuspendVictims,
+} from './browser.js';
+import {
+  PERF_PROFILES,
+  perfById,
+  nextPerf,
+  perfLabel,
+  defaultPerfForDevice,
+  effectiveDpr,
+  type PerfProfile,
+} from './perf.js';
 import {
   balloonPopped,
   bestScore,
@@ -304,10 +320,29 @@ const insecureWarn = document.querySelector('#insecureWarn') as HTMLElement | nu
 if (insecureWarn && !isSecureContext) insecureWarn.hidden = false;
 const demoNote = document.querySelector('#demoNote') as HTMLElement | null;
 if (demoNote && DEMO) demoNote.hidden = false;
-// Phones render at 1 device pixel per CSS pixel: a 390x844 screen at DPR 3
-// would otherwise fill 3.3x more pixels every frame for HUD/hand canvases,
-// which is the difference between 30 and 60 fps on mid-range hardware.
-const DPR = Math.min(devicePixelRatio || 1, PHONE_LIKE ? 1 : 1.5);
+// Performance profile (Menu -> Performance): decides DPR caps, sky
+// resolution, hand-detection rate/size and HUD blur. Phones default to
+// Balanced (1x DPR was the single biggest fps win); the choice persists.
+let perfProfile: PerfProfile = ((): PerfProfile => {
+  try {
+    const stored = localStorage.getItem('visionxr-perf');
+    if (stored) return perfById(stored);
+  } catch {
+    /* storage unavailable */
+  }
+  return defaultPerfForDevice(PHONE_LIKE, navigator.hardwareConcurrency || 4);
+})();
+let PERF = PERF_PROFILES[perfProfile];
+let DPR = effectiveDpr(devicePixelRatio || 1, PERF, PHONE_LIKE);
+// Laptop host for service shortcuts (127.0.0.1:5678 etc. mean THIS device —
+// on a phone they must point at the laptop). Stored choice wins; otherwise
+// derived from the page hostname (localhost/LAN serve = laptop).
+let laptopHost = '';
+try {
+  laptopHost = localStorage.getItem('visionxr-host') || defaultHostAddr(location.hostname);
+} catch {
+  laptopHost = defaultHostAddr(location.hostname);
+}
 const UP = new THREE.Vector3(0, 1, 0);
 
 // -------------------------------------------------------------- renderers
@@ -522,7 +557,7 @@ const web = makePanel(
      <a class="btn wOpen" target="_blank" rel="noopener" title="Open outside this panel">↗</a>
      <button data-act="flat" data-p="web">👆 Touch</button><button data-act="wClose">✕</button></div>
    <div class="wbox"><iframe class="wf" referrerpolicy="no-referrer"></iframe><div class="wload"><span class="wspin"></span>Loading…</div><div class="wtip">Blank? Ei site embed block kore. ↗ dabun — notun tab-e khulbe.</div><div class="wstart show"><div class="wstartTitle">🌐 VisionXR Browser</div><p>Address bar-e URL/search likhun, ba nicher shortcut theke khulun</p><div class="tiles">${BROWSER_SHORTCUTS.map((s) => `<button data-act="wGo" data-u="${s.url}">${s.icon} ${s.name}</button>`).join('')}</div></div></div>
-   <div class="wlinks">${BROWSER_SHORTCUTS.map((s) => `<button data-act="wGo" data-u="${s.url}">${s.icon} ${s.name}</button>`).join('')}</div>
+   <div class="wlinks svcLinks">${shortcutLinksHtml()}</div>
    <div class="wlinks wmarks" hidden></div>`,
 );
 web.element.hidden = true;
@@ -537,8 +572,15 @@ interface WinRec {
   hist: string[];
   fwd: string[];
   title: string;
+  /** Iframe unloaded by the budget (URL kept; overlay offers reopen). */
+  suspended: boolean;
+  lastUsed: number;
+  id: number;
 }
 const wins: WinRec[] = [];
+let winSeq = 0;
+/** At most this many embedded windows stay loaded; the rest unload. */
+const MAX_ACTIVE_WINS = 2;
 
 const WIN_HTML = `
   <div class="wbar wnav">
@@ -553,7 +595,7 @@ const WIN_HTML = `
     <button data-wact="small" title="Smaller">−</button><button data-wact="big" title="Bigger">+</button>
     <button data-wact="close" class="kgo" title="Close window">✕</button>
   </div>
-  <div class="wbox winbox"><iframe class="wf" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe><div class="wload"><span class="wspin"></span>Loading…</div><div class="wtip">Blank? Ei site iframe block kore — ⚡ Flash ba ↗ dabun.</div></div>
+  <div class="wbox winbox"><iframe class="wf" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe><div class="wload"><span class="wspin"></span>Loading…</div><div class="wtip">Blank? Ei site iframe block kore — ⚡ Flash ba ↗ dabun.</div><div class="wsusp" hidden><p>Tab unloaded to save memory</p><button data-wact="resume">Open tab</button></div></div>
   <div class="grab"></div>`;
 
 function winOf(el: HTMLElement | null): WinRec | null {
@@ -581,6 +623,10 @@ function winLoad(w: WinRec, input: string, push = true): void {
   const ytId = parseYouTubeId(u);
   if (ytId) u = embedUrl(ytId, location.origin);
   w.url = u;
+  w.suspended = false;
+  w.lastUsed = performance.now();
+  const susp = w.o.element.querySelector('.wsusp') as HTMLElement | null;
+  if (susp) susp.hidden = true;
   if (push) {
     if (w.hist[w.hist.length - 1] !== u) w.hist.push(u);
     w.fwd.length = 0;
@@ -613,7 +659,16 @@ function spawnWindow(
   (el as any)._obj = o;
   scene.add(o);
   panelList.push(o);
-  const w: WinRec = { o, url: u, hist: [], fwd: [], title: opts.title || bookmarkName(u) };
+  const w: WinRec = {
+    o,
+    url: u,
+    hist: [],
+    fwd: [],
+    title: opts.title || bookmarkName(u),
+    suspended: false,
+    lastUsed: performance.now(),
+    id: ++winSeq,
+  };
   wins.push(w);
 
   if (opts.pos) {
@@ -639,6 +694,7 @@ function spawnWindow(
   }
 
   winLoad(w, u, true);
+  enforceWinBudget(w);
   (q(o, '.winaddr') as HTMLInputElement).addEventListener('keydown', (ev: KeyboardEvent) => {
     if (ev.key === 'Enter') {
       ev.preventDefault();
@@ -670,6 +726,43 @@ function closeAllWins(): void {
   for (const w of [...wins]) closeWin(w);
 }
 
+/** Unload a window's iframe (URL/history kept) to free memory/CPU. */
+function suspendWin(w: WinRec): void {
+  if (w.suspended) return;
+  const f = q(w.o, '.wf') as HTMLIFrameElement;
+  f.removeAttribute('src');
+  w.suspended = true;
+  const s = w.o.element.querySelector('.wsusp') as HTMLElement | null;
+  if (s) s.hidden = false;
+  (q(w.o, '.wload') as HTMLElement).style.display = 'none';
+}
+
+/** Reload a suspended window at its kept URL, then re-apply the budget. */
+function resumeWin(w: WinRec): void {
+  w.suspended = false;
+  w.lastUsed = performance.now();
+  const s = w.o.element.querySelector('.wsusp') as HTMLElement | null;
+  if (s) s.hidden = true;
+  winLoad(w, w.url, false);
+  enforceWinBudget(w);
+}
+
+/** Keep at most MAX_ACTIVE_WINS iframes loaded, oldest-used unload first. */
+function enforceWinBudget(keep: WinRec): void {
+  const loaded = wins
+    .filter((x) => !x.suspended)
+    .sort((a, b) => a.lastUsed - b.lastUsed);
+  const victims = pickSuspendVictims(
+    loaded.map((x) => x.id),
+    keep.id,
+    MAX_ACTIVE_WINS,
+  );
+  for (const id of victims) {
+    const w = wins.find((x) => x.id === id);
+    if (w) suspendWin(w);
+  }
+}
+
 function runWinAct(b: HTMLElement): void {
   const w = winOf(b);
   if (!w) return;
@@ -696,6 +789,8 @@ function runWinAct(b: HTMLElement): void {
   } else if (act === 'flash') {
     winLoad(w, 'browser-app/index.html?url=' + encodeURIComponent(w.url), false);
     toast('⚡ Flash Browser — Puter fetch diye page khulche');
+  } else if (act === 'resume') {
+    resumeWin(w);
   } else if (act === 'touch') {
     flatOn(w.o);
   } else if (act === 'small') {
@@ -763,7 +858,13 @@ function paintCast(): void {
   if (castPainting) return;
   castPainting = true;
   const step = (): void => {
-    if (castV.readyState >= 2 && !ps.element.hidden) {
+    if (ps.element.hidden) {
+      // Panel hidden: stop burning video frames; cheap poll until reopened
+      // (castConnect() re-entry is guarded by castPainting, so no dup loops).
+      setTimeout(step, 400);
+      return;
+    }
+    if (castV.readyState >= 2) {
       const vw = castV.videoWidth || 16;
       const vh = castV.videoHeight || 9;
       const k = Math.min(1280 / vw, 720 / vh);
@@ -910,6 +1011,12 @@ function resizeP(o: PanelObj, k: number): void {
 function front(o: PanelObj): void {
   o.element.hidden = false;
   toggleMenu(false);
+  const w = wins.find((x) => x.o === o);
+  if (w && w.suspended) resumeWin(w);
+  else if (w) {
+    w.lastUsed = performance.now();
+    enforceWinBudget(w);
+  }
   place(o, flatFwd(), o.userData.dist);
 }
 
@@ -1053,7 +1160,11 @@ function syncVrVisuals(): void {
   const bg = $('#bg3d');
   bg.style.display = virtual ? 'block' : 'none';
   if (virtual) {
-    if (!vrSky) vrSky = createVrSky(bg as HTMLCanvasElement, PHONE_LIKE ? 0.72 : 1);
+    if (!vrSky)
+      vrSky = createVrSky(
+        bg as HTMLCanvasElement,
+        PHONE_LIKE ? PERF.skyRatioPhone : PERF.skyRatioDesktop,
+      );
     vrSky?.setEnv(vrEnv);
     vrSky?.setSize(W, H);
   }
@@ -1478,6 +1589,13 @@ function escHtml(s: string): string {
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
 }
+/** Shortcut buttons with loopback URLs retargeted at the laptop host. */
+function shortcutLinksHtml(): string {
+  return BROWSER_SHORTCUTS.map(
+    (s) =>
+      `<button data-act="wGo" data-u="${escHtml(resolveServiceUrl(s.url, laptopHost))}">${s.icon} ${s.name}</button>`,
+  ).join('');
+}
 function saveBookmarks(list: Array<{ name: string; url: string }>): void {
   try {
     localStorage.setItem(BM_KEY, JSON.stringify(list));
@@ -1589,8 +1707,47 @@ function ringAt(x: number, y: number, k = 0.35): void {
 let showSkel = true;
 let swapLR = false;
 
+/** Apply a performance profile live: DPR, sky resolution, saver class. */
+function applyPerf(p: PerfProfile): void {
+  perfProfile = p;
+  PERF = PERF_PROFILES[p];
+  DPR = effectiveDpr(devicePixelRatio || 1, PERF, PHONE_LIKE);
+  gl.setPixelRatio(DPR);
+  document.body.classList.toggle('perf-saver', p === 'saver');
+  vrSky?.setPixelRatio(PHONE_LIKE ? PERF.skyRatioPhone : PERF.skyRatioDesktop);
+  try {
+    localStorage.setItem('visionxr-perf', p);
+  } catch {
+    /* storage unavailable */
+  }
+  const b = document.querySelector('#bPerf');
+  if (b) b.textContent = `⚡ Performance: ${perfLabel(p)}`;
+  resize();
+}
+applyPerf(perfProfile);
+const lhInit = document.querySelector('#laptopHost') as HTMLInputElement | null;
+if (lhInit) lhInit.value = laptopHost;
+
 const acts: Record<string, (el: HTMLElement) => void> = {
   menu: () => toggleMenu(),
+  perf: () => {
+    applyPerf(nextPerf(perfProfile));
+    toast(`⚡ Performance: ${perfLabel(perfProfile)}`);
+  },
+  hostSet: () => {
+    const inp = document.querySelector('#laptopHost') as HTMLInputElement | null;
+    const v = (inp?.value || '').trim();
+    laptopHost = v || defaultHostAddr(location.hostname);
+    try {
+      if (v) localStorage.setItem('visionxr-host', v);
+      else localStorage.removeItem('visionxr-host');
+    } catch {
+      /* storage unavailable */
+    }
+    const svc = document.querySelector('.svcLinks');
+    if (svc) svc.innerHTML = shortcutLinksHtml();
+    toast(laptopHost ? `💻 Laptop host: ${laptopHost}` : '💻 Laptop host: auto (ei device)');
+  },
   close: () => toggleMenu(false),
   play: () => ytCmd(ytState === YT_PLAYING ? 'pauseVideo' : 'playVideo'),
   back: () => ytCmd('seekTo', [Math.max(0, ytTime - 10), true]),
@@ -2263,6 +2420,8 @@ let detFrames = 0;
 let lastResultAt = 0;
 let renderFrames = 0;
 let fps = 0;
+let lowFpsStreak = 0;
+let lowFpsHinted = false;
 let fpsT = performance.now();
 let lastSent = 0;
 let lastFrameTs = 0;
@@ -2422,8 +2581,8 @@ function track(now: number): void {
 
   if (workerReady && worker) {
     // ~15 Hz: tracking stays responsive while every render frame is free.
-    if (sentBusy || now - lastSent < (PHONE_LIKE ? 66 : 50)) return;
-    const dw = PHONE_LIKE ? 432 : 512;
+    if (sentBusy || now - lastSent < PERF.detIntervalMs) return;
+    const dw = PHONE_LIKE ? PERF.detWidthPhone : PERF.detWidthDesktop;
     const dh = Math.max(2, Math.round(((dw * vh) / vw) * 2) / 2);
     if (detCanvas.width !== dw || detCanvas.height !== dh) {
       detCanvas.width = dw;
@@ -2463,10 +2622,10 @@ function track(now: number): void {
   // Main-thread fallback: deliberately slow (7-12 Hz) so it never eats
   // the whole frame budget.
   if (!hl) return;
-  if (now - lastSent < (PHONE_LIKE ? 140 : 70)) return;
+  if (now - lastSent < PERF.fallbackIntervalMs) return;
   lastSent = now;
   try {
-    const dw = PHONE_LIKE ? 416 : 512;
+    const dw = PHONE_LIKE ? PERF.detWidthPhone : PERF.detWidthDesktop;
     const dh = Math.max(2, Math.round(((dw * vh) / vw) * 2) / 2);
     if (detCanvas.width !== dw || detCanvas.height !== dh) {
       detCanvas.width = dw;
@@ -2924,13 +3083,26 @@ function loop(now: number): void {
     renderFrames = 0;
     fpsT = now;
     $('#dot').classList.toggle('ok', tips.length > 0);
+    if (
+      fps < 25 &&
+      perfProfile === 'high' &&
+      !lowFpsHinted &&
+      document.visibilityState === 'visible'
+    ) {
+      if (++lowFpsStreak >= 6) {
+        lowFpsHinted = true;
+        toast('Lag lagche? Menu → ⚡ Performance → Power saver try korun');
+      }
+    } else {
+      lowFpsStreak = 0;
+    }
     const gyroOn = motionMode !== 'off' && !!ori;
     const mouseOn = motionMode === 'mouse' && mouseMoved;
     $('#chipT').textContent =
       (workerReady || hl
         ? sides ? `Hands: ${sides}` : 'Show your hand'
         : 'Hands off') +
-      ` · ${fps} fps` +
+      ` · ${fps} fps · ${perfLabel(perfProfile)}` +
       (gyroOn ? ' · 🧭 Motion on (gyro)' : mouseOn ? ' · 🧭 Motion on (mouse)' : ' · Motion off') +
       ` · ${camLive() ? `Mirror ${mirrorCamera ? 'On' : 'Off'}` : '📷 Camera off'}`;
   }

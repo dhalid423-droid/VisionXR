@@ -213,6 +213,33 @@ button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid rgba(
   #compass .cbar { background: rgba(10,13,22,.72); }
   .panel { box-shadow: 0 10px 26px rgba(0,0,0,.42); }
 }
+/* Power Saver profile: no backdrop blur anywhere (solid glass instead). */
+body.perf-saver #chip, body.perf-saver #compass .cbar, body.perf-saver #menuBtn,
+body.perf-saver .hudb, body.perf-saver #toast, body.perf-saver .tbar,
+body.perf-saver #launcher, body.perf-saver #menu, body.perf-saver #flatBar {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+/* Suspended window placeholder (iframe unloaded by the budget). */
+.wsusp[hidden]{display:none}
+.wsusp{position:absolute;inset:0;z-index:4;display:grid;place-content:center;gap:12px;text-align:center;background:rgba(10,13,22,.88);border-radius:14px;color:#cdd5ea;padding:24px}
+.wsusp p{margin:0;font-size:15px}
+#laptopHost{flex:1 1 180px;min-width:0;font:16px inherit;color:var(--ink);background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.18);border-radius:14px;padding:0 16px;min-height:50px}
+/* Lucide HUD icons (stroke SVGs, sized by token). */
+.hudb svg{width:24px;height:24px;display:block;margin:auto}
+#menuBtn svg{width:20px;height:20px;vertical-align:-4px;margin-right:6px}
+#menuBtn{display:inline-flex;align-items:center}
+/* Respect reduced-motion: kill decorative animation/transition (the
+   loading spinner keeps a slow spin so progress stays readable). */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .wspin { animation-duration: 1.2s !important; animation-iteration-count: infinite !important; }
+}
 </style>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
 </head>
@@ -270,16 +297,21 @@ button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid rgba(
     <div class="row"><input id="wurl" placeholder="Website or search" inputmode="url" autocomplete="off" autocapitalize="off"><button data-act="wOpenUrl">🌐 Open</button></div>
     <h3>Screens</h3>
     <div class="row"><button data-act="flipCam">🔄 Switch camera</button><button data-act="torch">🔦 Torch</button><button data-act="recenter">◎ Bring all here</button><button data-act="wx" id="bWx">🌦 Hide weather</button><button data-act="clearObj">🧊 Remove 3D</button><button data-act="skel">🖐 Hide hands</button><button data-act="swapLR">⇄ Swap left/right</button><button data-act="mirror" id="bMirror">🪞 Mirror: On</button><button data-act="motion" id="bMotion">🧭 Motion: Auto</button><button data-act="resetLayout">↺ Reset layout</button><button data-act="beep">🔊 Sound test</button></div>
+    <h3>Performance</h3>
+    <div class="row"><button data-act="perf" id="bPerf">⚡ Performance: Balanced</button></div>
+    <h3>Laptop host (service shortcuts)</h3>
+    <div class="row"><input id="laptopHost" placeholder="Laptop IP e.g. 192.168.1.50 — khali = auto" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false"><button data-act="hostSet">Set</button></div>
     <h3>Drawings</h3>
     <div class="row"><button data-act="clearDraw">🗑 Clear drawings</button></div>
     <h3>Play a YouTube link</h3>
     <div class="row"><input id="url" placeholder="Paste a YouTube link" inputmode="url" autocomplete="off"><button data-act="load">▶ Play</button></div>
     <div class="row"><button data-act="close">✕ Close menu</button></div>
   </div>
-  <button id="menuBtn" data-act="menu" aria-label="Open menu">☰ Menu</button>
-  <button id="shotBtn" class="hudb" data-act="snap" style="left:14px" aria-label="Take snapshot" title="Snapshot">📸</button>
-  <button id="flipBtn" class="hudb" data-act="flipCam" style="left:88px" aria-label="Switch camera" title="Switch camera">🔄</button>
-  <button id="sndBtn" class="hudb" data-act="sound" style="left:162px" aria-label="Sound" title="Sound">🔊</button>
+  <!-- HUD icons: Lucide (ISC License) -->
+  <button id="menuBtn" data-act="menu" aria-label="Open menu"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 5h16" /><path d="M4 12h16" /><path d="M4 19h16" /></svg><span>Menu</span></button>
+  <button id="shotBtn" class="hudb" data-act="snap" style="left:14px" aria-label="Take snapshot" title="Snapshot"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.997 4a2 2 0 0 1 1.76 1.05l.486.9A2 2 0 0 0 18.003 7H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h1.997a2 2 0 0 0 1.759-1.048l.489-.904A2 2 0 0 1 10.004 4z" /><circle cx="12" cy="13" r="3" /></svg></button>
+  <button id="flipBtn" class="hudb" data-act="flipCam" style="left:88px" aria-label="Switch camera" title="Switch camera"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 19H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5" /><path d="M13 5h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-5" /><circle cx="12" cy="12" r="3" /><path d="m18 22-3-3 3-3" /><path d="m6 2 3 3-3 3" /></svg></button>
+  <button id="sndBtn" class="hudb" data-act="sound" style="left:162px" aria-label="Sound" title="Sound"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z" /><path d="M16 9a5 5 0 0 1 0 6" /><path d="M19.364 18.364a9 9 0 0 0 0-12.728" /></svg></button>
   <div id="shot" hidden><img id="shotImg" alt="VisionXR snapshot"><p>Long-press the picture to save it</p>
     <div class="row" style="justify-content:center"><button id="shareB">↗ Share</button><button data-act="shotClose">✕ Close</button></div></div>
 </div>

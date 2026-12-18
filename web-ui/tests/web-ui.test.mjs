@@ -27,7 +27,22 @@ import {
   bestScore,
 } from '../dist/drawGame.js';
 import { preferH264 } from '../dist/cast.js';
-import { normalizeWebUrl, bookmarkName, DEFAULT_BROWSER_URL } from '../dist/browser.js';
+import {
+  normalizeWebUrl,
+  bookmarkName,
+  DEFAULT_BROWSER_URL,
+  isSafeWebUrl,
+  defaultHostAddr,
+  resolveServiceUrl,
+  pickSuspendVictims,
+} from '../dist/browser.js';
+import {
+  PERF_PROFILES,
+  perfById,
+  nextPerf,
+  defaultPerfForDevice,
+  effectiveDpr,
+} from '../dist/perf.js';
 import { cameraAttempts, isFatalCameraError, otherFacing, facingLabel } from '../dist/camera.js';
 import { smoothLandmarks, mouseLookAngles } from '../dist/gestures.js';
 import {
@@ -371,4 +386,81 @@ test('otherFacing / facingLabel: both lenses round-trip', () => {
   assert.equal(otherFacing('user'), 'environment');
   assert.equal(facingLabel('environment'), 'back');
   assert.equal(facingLabel('user'), 'front');
+});
+
+test('unsafe URL schemes are rejected to the default page', () => {
+  assert.equal(isSafeWebUrl('javascript:alert(1)'), false);
+  assert.equal(isSafeWebUrl('DATA:text/html,x'), false);
+  assert.equal(isSafeWebUrl('java\tscript:alert(1)'), false);
+  assert.equal(isSafeWebUrl('https://example.com'), true);
+  assert.equal(isSafeWebUrl('example.com'), true);
+  assert.equal(normalizeWebUrl('javascript:alert(1)'), DEFAULT_BROWSER_URL);
+  assert.equal(normalizeWebUrl('data:text/html,hi'), DEFAULT_BROWSER_URL);
+  assert.equal(normalizeWebUrl('vbscript:msgbox'), DEFAULT_BROWSER_URL);
+});
+
+test('laptop host resolution: shortcuts follow the configured host', () => {
+  assert.equal(defaultHostAddr('localhost'), '127.0.0.1');
+  assert.equal(defaultHostAddr('127.0.0.1'), '127.0.0.1');
+  assert.equal(defaultHostAddr('192.168.31.60'), '192.168.31.60');
+  assert.equal(defaultHostAddr('famous-cougars-nail.loca.lt'), '');
+  assert.equal(defaultHostAddr(''), '');
+  // Shortcut keeps its own port; configured host replaces only the hostname.
+  assert.equal(
+    resolveServiceUrl('http://127.0.0.1:5678/', '192.168.31.60'),
+    'http://192.168.31.60:5678/',
+  );
+  assert.equal(
+    resolveServiceUrl('http://localhost:4096/', 'http://192.168.31.60/'),
+    'http://192.168.31.60:4096/',
+  );
+  // Configured port wins when present; no host configured = untouched.
+  assert.equal(
+    resolveServiceUrl('http://127.0.0.1:5678/', '192.168.31.60:3000'),
+    'http://192.168.31.60:3000/',
+  );
+  assert.equal(resolveServiceUrl('http://127.0.0.1:5678/', ''), 'http://127.0.0.1:5678/');
+  // Non-local URLs and relative app paths are never rewritten.
+  assert.equal(
+    resolveServiceUrl('https://example.com/', '192.168.31.60'),
+    'https://example.com/',
+  );
+  assert.equal(
+    resolveServiceUrl('browser-app/index.html', '192.168.31.60'),
+    'browser-app/index.html',
+  );
+});
+
+test('window suspension budget: oldest non-active unload first', () => {
+  assert.deepEqual(pickSuspendVictims([1, 2], 2, 2), []);
+  assert.deepEqual(pickSuspendVictims([1, 2, 3], 3, 2), [1]);
+  assert.deepEqual(pickSuspendVictims([1, 2, 3, 4], 4, 2), [1, 2]);
+  // Active window is never a victim, even when it is the oldest.
+  assert.deepEqual(pickSuspendVictims([1, 2, 3], 1, 2), [2]);
+  assert.deepEqual(pickSuspendVictims([1, 2, 3], 1, 1), [2, 3]);
+  assert.deepEqual(pickSuspendVictims([], null, 2), []);
+});
+
+test('perf profiles: ids, cycling, defaults, DPRclamp', () => {
+  assert.equal(perfById('high'), 'high');
+  assert.equal(perfById('saver'), 'saver');
+  assert.equal(perfById('junk'), 'balanced');
+  assert.equal(perfById(null), 'balanced');
+  assert.equal(perfById(undefined), 'balanced');
+  assert.equal(nextPerf('high'), 'balanced');
+  assert.equal(nextPerf('balanced'), 'saver');
+  assert.equal(nextPerf('saver'), 'high');
+  assert.equal(defaultPerfForDevice(true, 8), 'balanced');
+  assert.equal(defaultPerfForDevice(false, 16), 'high');
+  assert.equal(defaultPerfForDevice(false, 2), 'saver');
+  assert.equal(defaultPerfForDevice(false, 6), 'balanced');
+  assert.equal(defaultPerfForDevice(false, 0), 'balanced');
+  assert.equal(effectiveDpr(3, PERF_PROFILES.balanced, true), 1);
+  assert.equal(effectiveDpr(3, PERF_PROFILES.high, true), 1.5);
+  assert.equal(effectiveDpr(3, PERF_PROFILES.high, false), 2);
+  assert.equal(effectiveDpr(1.25, PERF_PROFILES.saver, false), 1);
+  assert.equal(effectiveDpr(0, PERF_PROFILES.balanced, true), 1);
+  assert.ok(PERF_PROFILES.saver.detWidthPhone < PERF_PROFILES.balanced.detWidthPhone);
+  assert.ok(PERF_PROFILES.saver.detIntervalMs > PERF_PROFILES.high.detIntervalMs);
+  assert.equal(PERF_PROFILES.saver.blurEnabled, false);
 });

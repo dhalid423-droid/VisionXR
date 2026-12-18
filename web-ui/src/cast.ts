@@ -39,20 +39,48 @@ export function preferH264(sdp: string): string {
   return lines.join('\r\n');
 }
 
+/** Pairing token for the host's cast endpoints, when the host runs with
+ *  --token / VISIONXR_TOKEN. From ?castToken=… (persisted) or localStorage. */
+function castTokenFromPage(): string {
+  try {
+    const p = new URLSearchParams(location.search).get('castToken');
+    if (p) {
+      localStorage.setItem('visionxr-cast-token', p);
+      return p;
+    }
+    return localStorage.getItem('visionxr-cast-token') || '';
+  } catch {
+    return '';
+  }
+}
+
 export class RustSignaling {
-  constructor(private base = '') {}
+  private readonly token: string;
+  constructor(
+    private base = '',
+    token?: string,
+  ) {
+    this.token = token ?? castTokenFromPage();
+  }
+
+  private headers(): Record<string, string> {
+    return this.token ? { 'x-visionxr-token': this.token } : {};
+  }
 
   async postSignal(signal: CastSignal): Promise<void> {
     await fetch(`${this.base}/api/cast/signal`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', ...this.headers() },
       body: JSON.stringify(signal),
     });
   }
 
   async pollSignal(): Promise<CastSignal | null> {
     try {
-      const r = await fetch(`${this.base}/api/cast/signal`, { cache: 'no-store' });
+      const r = await fetch(`${this.base}/api/cast/signal`, {
+        cache: 'no-store',
+        headers: this.headers(),
+      });
       if (!r.ok) return null;
       const v = (await r.json()) as CastSignal & { signal?: unknown };
       if (v && typeof v === 'object' && 'signal' in v && v.signal === null) return null;

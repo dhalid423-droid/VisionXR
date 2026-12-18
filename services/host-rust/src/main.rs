@@ -32,6 +32,19 @@ struct AppState {
     /// Live connections, capped in the accept loop so a flood of idle
     /// sockets cannot exhaust threads/file descriptors.
     active: AtomicUsize,
+    /// Optional pairing token (--token / VISIONXR_TOKEN). When set, /api/*
+    /// requests must carry it in the x-visionxr-token header. Off by
+    /// default for trusted-LAN use; turn it on when exposing via tunnel.
+    token: Option<String>,
+}
+
+/// Token gate: no configured token = open (trusted LAN); otherwise the
+/// provided header must match exactly.
+fn token_ok(expected: Option<&str>, provided: Option<&str>) -> bool {
+    match expected {
+        None => true,
+        Some(e) => provided == Some(e),
+    }
 }
 
 fn start_time() -> Instant {
@@ -148,6 +161,7 @@ fn respond(stream: &mut TcpStream, status: u16, ctype: &str, body: &[u8]) {
     let reason = match status {
         200 => "OK",
         400 => "Bad Request",
+        401 => "Unauthorized",
         404 => "Not Found",
         405 => "Method Not Allowed",
         413 => "Payload Too Large",
@@ -280,6 +294,18 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>) {
     let method = parts.next().unwrap_or("");
     let path = parts.next().unwrap_or("/");
     let is_head = method.eq_ignore_ascii_case("head");
+    // Optional pairing token: /api/* locked when --token/VISIONXR_TOKEN set.
+    if state.token.is_some() && path.starts_with("/api/") {
+        let provided = head.lines().find_map(|l| {
+            l.to_ascii_lowercase()
+                .strip_prefix("x-visionxr-token:")
+                .map(|v| v.trim().to_string())
+        });
+        if !token_ok(state.token.as_deref(), provided.as_deref()) {
+            respond_json(&mut stream, 401, "{\"error\":\"unauthorized\"}");
+            return;
+        }
+    }
     let body = String::from_utf8_lossy(&buf[head_end..]).into_owned();
 
     // HEAD must never receive a body (clients trust Content-Length and wait
@@ -399,12 +425,16 @@ fn main() {
     let root = parse_arg(&args, "--root")
         .map(PathBuf::from)
         .unwrap_or_else(default_root);
+    let token = parse_arg(&args, "--token")
+        .or_else(|| std::env::var("VISIONXR_TOKEN").ok())
+        .filter(|t| !t.is_empty());
 
     let state = Arc::new(AppState {
         root: root.clone(),
         started: start_time(),
         cast_signal: Mutex::new(None),
         active: AtomicUsize::new(0),
+        token,
     });
 
     let listener = TcpListener::bind((host.as_str(), port))
@@ -414,6 +444,14 @@ fn main() {
         root.display()
     );
     println!("health: http://{host}:{port}/healthz  hand api: POST /api/hand");
+    println!(
+        "api token: {}",
+        if state.token.is_some() {
+            "on (x-visionxr-token header required for /api/*)"
+        } else {
+            "off"
+        }
+    );
 
     for stream in listener.incoming() {
         match stream {
@@ -467,5 +505,17 @@ mod tests {
         assert!(ok.ends_with("index.html"));
         let idx = resolve_static(root, "/").expect("root index");
         assert!(idx.ends_with("index.html"));
+    }
+
+    #[test]
+    fn token_gate() {
+        // No token configured: open (trusted LAN default).
+        assert!(token_ok(None, None));
+        assert!(token_ok(None, Some("anything")));
+        // Token configured: exact match required.
+        assert!(token_ok(Some("s3cret"), Some("s3cret")));
+        assert!(!token_ok(Some("s3cret"), Some("wrong")));
+        assert!(!token_ok(Some("s3cret"), None));
+        assert!(!token_ok(Some(""), Some("x")));
     }
 }
