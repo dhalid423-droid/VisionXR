@@ -171,6 +171,38 @@ app bug. Two ways for anyone to test with a working camera:
    static. Internal paths are relative, so the same build works at domain
    root and under a Pages subpath.
 
+### Browsers in VisionXR
+
+Two browser surfaces, each honest about its engine:
+
+- **Android app — native WebView browser** (`apps/android-kotlin/.../browser/`):
+  a real Chromium-backed `WebView` in a dedicated immersive activity
+  (launched from the 🌐 Browser button in `MainActivity`). Tabs keep
+  metadata + in-memory saved-state; exactly one WebView is alive and
+  inactive tabs restore lazily. Persistent cookies/storage (WebView
+  profile), history/bookmarks/downloads in `BrowserStore`, SAF file
+  uploads, DownloadManager downloads, fullscreen video, SSL errors are
+  hard-cancelled (never proceeded past), site camera/mic/location
+  permission requests are denied by default, and no JavaScript bridge is
+  exposed. A WebView cannot be composited into the camera/Three.js view
+  without per-frame pixel copying, so it presents full-screen over the
+  spatial shell instead of pretending to be a 3D texture. Limitations:
+  popup/`target=_blank` windows are not adopted (no supported transport
+  in current SDKs), Google sign-in blocks some embedded-WebView flows,
+  DRM playback is limited — the toolbar's ↗ always opens the page in the
+  external browser. On-device behaviour is compile-verified by CI;
+  runtime behaviour needs a physical device/emulator to confirm.
+- **Web build — spatial-window browser** (TypeScript): the 360° panels
+  iframe sites inside floating windows. Sites that send
+  `X-Frame-Options`/`frame-ancestors` refuse to embed — nothing bypasses
+  that; use ⚡ Flash (Puter fetch proxy, not a real engine — never for
+  credentials) or ↗ (new tab). At most 2 windows stay loaded; older ones
+  unload to a placeholder and reload on reopen.
+
+Windows desktop has no native WebView2 shell (VisionXR's Windows side is
+the Rust host + browser UI); adding one would mean a new desktop app —
+deliberately not done.
+
 ### Kotlin Android (`apps/android-kotlin/`)
 
 Pure logic (desktop, no SDK — this is how it was verified here):
