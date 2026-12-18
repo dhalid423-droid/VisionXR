@@ -1,6 +1,8 @@
 plugins {
+    // AGP 9.x ships built-in Kotlin support: applying
+    // org.jetbrains.kotlin.android again fails at configuration time with
+    // "Cannot add extension with name 'kotlin'" (duplicate registration).
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
 }
 
 android {
