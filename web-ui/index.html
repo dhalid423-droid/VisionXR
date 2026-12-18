@@ -229,6 +229,8 @@ body.perf-saver #launcher, body.perf-saver #menu, body.perf-saver #flatBar {
 .hudb svg{width:24px;height:24px;display:block;margin:auto}
 #menuBtn svg{width:20px;height:20px;vertical-align:-4px;margin-right:6px}
 #menuBtn{display:inline-flex;align-items:center}
+/* Floating dock backdrop behind the HUD buttons (visual grouping only). */
+#dockBg{pointer-events:none;position:absolute;left:8px;bottom:max(10px,env(safe-area-inset-bottom));width:238px;height:78px;border-radius:999px;background:rgba(15,18,30,.5);border:1px solid rgba(255,255,255,.12)}
 /* Respect reduced-motion: kill decorative animation/transition (the
    loading spinner keeps a slow spin so progress stays readable). */
 @media (prefers-reduced-motion: reduce) {
@@ -296,7 +298,7 @@ body.perf-saver #launcher, body.perf-saver #menu, body.perf-saver #flatBar {
     <h3>Browser</h3>
     <div class="row"><input id="wurl" placeholder="Website or search" inputmode="url" autocomplete="off" autocapitalize="off"><button data-act="wOpenUrl">🌐 Open</button></div>
     <h3>Screens</h3>
-    <div class="row"><button data-act="flipCam">🔄 Switch camera</button><button data-act="torch">🔦 Torch</button><button data-act="recenter">◎ Bring all here</button><button data-act="wx" id="bWx">🌦 Hide weather</button><button data-act="clearObj">🧊 Remove 3D</button><button data-act="skel">🖐 Hide hands</button><button data-act="swapLR">⇄ Swap left/right</button><button data-act="mirror" id="bMirror">🪞 Mirror: On</button><button data-act="motion" id="bMotion">🧭 Motion: Auto</button><button data-act="resetLayout">↺ Reset layout</button><button data-act="beep">🔊 Sound test</button></div>
+    <div class="row"><button data-act="flipCam">🔄 Switch camera</button><button data-act="torch">🔦 Torch</button><button data-act="recenter">◎ Bring all here</button><button data-act="wx" id="bWx">🌦 Hide weather</button><button data-act="clearObj">🧊 Remove 3D</button><button data-act="skel">🖐 Hide hands</button><button data-act="swapLR">⇄ Swap left/right</button><button data-act="mirror" id="bMirror">🪞 Mirror: On</button><button data-act="motion" id="bMotion">🧭 Motion: Auto</button><button data-act="resetLayout">↺ Reset layout</button><button data-act="beep">🔊 Sound test</button><button data-act="handsToggle" id="bHands">🖐 Hands: On</button><button data-act="camOff">📷 Camera off</button></div>
     <h3>Performance</h3>
     <div class="row"><button data-act="perf" id="bPerf">⚡ Performance: Balanced</button></div>
     <h3>Laptop host (service shortcuts)</h3>
@@ -309,6 +311,7 @@ body.perf-saver #launcher, body.perf-saver #menu, body.perf-saver #flatBar {
   </div>
   <!-- HUD icons: Lucide (ISC License) -->
   <button id="menuBtn" data-act="menu" aria-label="Open menu"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 5h16" /><path d="M4 12h16" /><path d="M4 19h16" /></svg><span>Menu</span></button>
+  <div id="dockBg" aria-hidden="true"></div>
   <button id="shotBtn" class="hudb" data-act="snap" style="left:14px" aria-label="Take snapshot" title="Snapshot"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.997 4a2 2 0 0 1 1.76 1.05l.486.9A2 2 0 0 0 18.003 7H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h1.997a2 2 0 0 0 1.759-1.048l.489-.904A2 2 0 0 1 10.004 4z" /><circle cx="12" cy="13" r="3" /></svg></button>
   <button id="flipBtn" class="hudb" data-act="flipCam" style="left:88px" aria-label="Switch camera" title="Switch camera"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 19H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5" /><path d="M13 5h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-5" /><circle cx="12" cy="12" r="3" /><path d="m18 22-3-3 3-3" /><path d="m6 2 3 3-3 3" /></svg></button>
   <button id="sndBtn" class="hudb" data-act="sound" style="left:162px" aria-label="Sound" title="Sound"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z" /><path d="M16 9a5 5 0 0 1 0 6" /><path d="M19.364 18.364a9 9 0 0 0 0-12.728" /></svg></button>

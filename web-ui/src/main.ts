@@ -1748,6 +1748,20 @@ const acts: Record<string, (el: HTMLElement) => void> = {
     if (svc) svc.innerHTML = shortcutLinksHtml();
     toast(laptopHost ? `💻 Laptop host: ${laptopHost}` : '💻 Laptop host: auto (ei device)');
   },
+  handsToggle: (e) => {
+    handsPaused = !handsPaused;
+    e.textContent = handsPaused ? '🖐 Hands: Off' : '🖐 Hands: On';
+    if (handsPaused) res = { landmarks: [], handednesses: [] };
+    toast(
+      handsPaused
+        ? 'Hand tracking pause — camera cholbe, haat dhora hobe na'
+        : 'Hand tracking on',
+    );
+  },
+  camOff: () => {
+    stopCamera();
+    toast('📷 Camera bondho — 🏠 My room dabale abar on hobe');
+  },
   close: () => toggleMenu(false),
   play: () => ytCmd(ytState === YT_PLAYING ? 'pauseVideo' : 'playVideo'),
   back: () => ytCmd('seekTo', [Math.max(0, ytTime - 10), true]),
@@ -2421,7 +2435,15 @@ let lastResultAt = 0;
 let renderFrames = 0;
 let fps = 0;
 let lowFpsStreak = 0;
-let lowFpsHinted = false;
+let netOnline = navigator.onLine;
+addEventListener('online', () => {
+  netOnline = true;
+  toast('🌐 Network online');
+});
+addEventListener('offline', () => {
+  netOnline = false;
+  toast('🌐 Network offline');
+});
 let fpsT = performance.now();
 let lastSent = 0;
 let lastFrameTs = 0;
@@ -3085,13 +3107,17 @@ function loop(now: number): void {
     $('#dot').classList.toggle('ok', tips.length > 0);
     if (
       fps < 25 &&
-      perfProfile === 'high' &&
-      !lowFpsHinted &&
+      perfProfile !== 'saver' &&
       document.visibilityState === 'visible'
     ) {
+      // Adaptive step-down: sustained low fps drops one profile level
+      // (never raises automatically). Manual choice in Menu still wins
+      // afterwards; at most one drop per 6 s of low fps.
       if (++lowFpsStreak >= 6) {
-        lowFpsHinted = true;
-        toast('Lag lagche? Menu → ⚡ Performance → Power saver try korun');
+        lowFpsStreak = 0;
+        const from = perfLabel(perfProfile);
+        applyPerf(nextPerf(perfProfile));
+        toast(`⚡ FPS kom chilo — Performance: ${from} → ${perfLabel(perfProfile)} (auto)`);
       }
     } else {
       lowFpsStreak = 0;
@@ -3100,9 +3126,14 @@ function loop(now: number): void {
     const mouseOn = motionMode === 'mouse' && mouseMoved;
     $('#chipT').textContent =
       (workerReady || hl
-        ? sides ? `Hands: ${sides}` : 'Show your hand'
+        ? handsPaused
+          ? 'Hands paused'
+          : sides
+            ? `Hands: ${sides}`
+            : 'Show your hand'
         : 'Hands off') +
       ` · ${fps} fps · ${perfLabel(perfProfile)}` +
+      (netOnline ? ' · 🌐 Online' : ' · 🌐 Offline') +
       (gyroOn ? ' · 🧭 Motion on (gyro)' : mouseOn ? ' · 🧭 Motion on (mouse)' : ' · Motion off') +
       ` · ${camLive() ? `Mirror ${mirrorCamera ? 'On' : 'Off'}` : '📷 Camera off'}`;
   }

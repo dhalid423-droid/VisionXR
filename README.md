@@ -191,7 +191,9 @@ Two browser surfaces, each honest about its engine:
   in current SDKs), Google sign-in blocks some embedded-WebView flows,
   DRM playback is limited — the toolbar's ↗ always opens the page in the
   external browser. On-device behaviour is compile-verified by CI;
-  runtime behaviour needs a physical device/emulator to confirm.
+  runtime behaviour needs a physical device/emulator to confirm — CI
+  uploads an installable debug APK (`visionxr-debug-apk` artifact) on
+  every push for exactly that test.
 - **Web build — spatial-window browser** (TypeScript): the 360° panels
   iframe sites inside floating windows. Sites that send
   `X-Frame-Options`/`frame-ancestors` refuse to embed — nothing bypasses

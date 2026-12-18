@@ -83,6 +83,12 @@ jobs:
       # is needed just to compile.
       - name: Assemble debug APK
         run: gradle :app:assembleDebug --no-daemon
+      # Installable APK for on-device testing (Actions run -> Artifacts).
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: visionxr-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
       # Desktop pure-logic suite (GestureMath/PoseMath/HostClient), the
       # same harness the README runs with kotlinc locally.
       - name: Kotlin pure tests
