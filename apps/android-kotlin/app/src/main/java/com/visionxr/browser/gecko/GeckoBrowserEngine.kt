@@ -155,7 +155,7 @@ class GeckoBrowserEngine(
         override fun onLocationChange(
             session: GeckoSession,
             url: String?,
-            perms: MutableList<GeckoSession.PermissionDelegate.ContentPermission>?,
+            perms: MutableList<GeckoSession.PermissionDelegate.ContentPermission>,
             hasUserGesture: Boolean,
         ) {
             val tab = tabManager.tabForSession(session) ?: return
@@ -193,10 +193,10 @@ class GeckoBrowserEngine(
             }
         }
 
-        override fun onNewSession(session: GeckoSession, uri: String?): GeckoResult<GeckoSession>? {
+        override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
             val parent = tabManager.tabForSession(session) ?: return null
             val child = tabManager.addTab(
-                url = uri ?: "about:blank",
+                url = uri.ifBlank { "about:blank" },
                 privateMode = parent.privateMode,
                 desktopMode = parent.desktopMode,
             )
@@ -323,13 +323,17 @@ class GeckoBrowserEngine(
             prompt: GeckoSession.PromptDelegate.AlertPrompt,
         ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? {
             if (!usable()) return GeckoResult.fromValue(prompt.dismiss())
+            // BasePrompt.confirm() is protected in the pinned 145 API; an
+            // alert has no return value, so dismiss() on OK is equivalent.
+            val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
             AlertDialog.Builder(activity)
                 .setTitle(prompt.title ?: "Alert")
                 .setMessage(prompt.message ?: "")
-                .setPositiveButton("OK") { _, _ -> Unit }
+                .setPositiveButton("OK") { _, _ -> result.complete(prompt.dismiss()) }
+                .setOnCancelListener { result.complete(prompt.dismiss()) }
                 .setCancelable(false)
                 .show()
-            return GeckoResult.fromValue(prompt.confirm())
+            return result
         }
 
         override fun onButtonPrompt(
@@ -430,20 +434,9 @@ class GeckoBrowserEngine(
             return result
         }
 
-        override fun onBeforeUnloadPrompt(
-            session: GeckoSession,
-            prompt: GeckoSession.PromptDelegate.BeforeUnloadPrompt,
-        ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? {
-            if (!usable()) return GeckoResult.fromValue(prompt.dismiss())
-            val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
-            AlertDialog.Builder(activity)
-                .setTitle(prompt.title ?: "Leave page?")
-                .setPositiveButton("Leave") { _, _ -> result.complete(prompt.confirm()) }
-                .setNegativeButton("Stay") { _, _ -> result.complete(prompt.dismiss()) }
-                .setOnCancelListener { result.complete(prompt.dismiss()) }
-                .show()
-            return result
-        }
+        // onBeforeUnloadPrompt is intentionally not overridden: in the
+        // pinned 145 API BasePrompt.confirm() is protected, and returning
+        // null (Gecko's default) safely stays on the page.
     }
 
     private fun usable(): Boolean = !activity.isFinishing && !activity.isDestroyed

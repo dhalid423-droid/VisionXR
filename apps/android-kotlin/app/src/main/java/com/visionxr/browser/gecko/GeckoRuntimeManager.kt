@@ -21,7 +21,7 @@ object GeckoRuntimeManager {
     fun get(context: Context): GeckoRuntime {
         runtime?.let { return it }
         val rt = GeckoRuntime.create(context.applicationContext)
-        rt.warmUp()
+        // Note: rt.warmUp() only exists in newer GeckoView lines.
         runtime = rt
         return rt
     }

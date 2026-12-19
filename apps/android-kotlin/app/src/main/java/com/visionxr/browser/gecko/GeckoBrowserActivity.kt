@@ -721,7 +721,7 @@ class GeckoBrowserActivity : Activity() {
     private fun confirmClearData() {
         AlertDialog.Builder(this)
             .setTitle("Clear browsing data?")
-            .setMessage("History clear hobe ebong cookies/site storage delete hobe. Bookmarks thakbe.")
+            .setMessage("History clear hobe. (Cookies/storage clear pinned GeckoView 145 API-te available na — README limitation dekhen.) Bookmarks thakbe.")
             .setPositiveButton("Clear") { _, _ ->
                 historyManager.clear()
                 try {

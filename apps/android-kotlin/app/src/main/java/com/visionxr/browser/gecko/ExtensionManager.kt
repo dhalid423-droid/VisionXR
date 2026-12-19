@@ -19,7 +19,7 @@ class ExtensionManager(private val runtime: GeckoRuntime) {
 
     fun install(uri: String, onDone: (String) -> Unit) {
         controller.install(uri).accept(
-            { ext -> onDone("Installed: ${ext.id}") },
+            { ext -> onDone("Installed: ${ext?.id ?: "extension"}") },
             { err -> onDone("Install failed: ${err?.message ?: "unknown error"}") },
         )
     }

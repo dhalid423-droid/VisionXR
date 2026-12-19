@@ -93,7 +93,7 @@ class BrowserPermissionManager(private val activity: Activity) {
             return GeckoResult.fromValue(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
         }
         val result = GeckoResult<Int>()
-        perm.notifyShown()
+        // perm.notifyShown() does not exist in the pinned 145 API.
         AlertDialog.Builder(activity)
             .setTitle("Allow $label?")
             .setMessage("${perm.uri} is asking for $label access.")

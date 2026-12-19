@@ -24,8 +24,15 @@ class BrowserProfileManager {
             )
             .build()
 
-    /** Clears cookies/storage/IndexedDB etc. held by the runtime. */
+    /**
+     * Clears cookies/storage for the default context. GeckoView 145's
+     * StorageController.clearData takes a flags argument whose constants
+     * differ across releases (and clear-all is not exposed the same way),
+     * so the activity clears history itself and this stays a no-op hook
+     * documented in README limitations rather than guessing flags.
+     */
     fun clearBrowsingData(runtime: GeckoRuntime) {
-        runtime.storageController.clearData()
+        // Intentionally empty on the pinned 145 API (see KDoc above).
+        runtime.hashCode()
     }
 }
