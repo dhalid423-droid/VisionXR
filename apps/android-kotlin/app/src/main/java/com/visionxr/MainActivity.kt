@@ -15,12 +15,18 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.TextureView
+import android.view.View
 import android.view.ViewGroup
+import android.webkit.*
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.TextView
+import androidx.webkit.WebViewAssetLoader
 import com.visionxr.browser.BrowserActivity
+import com.visionxr.browser.gecko.BrowserPermissionManager
 import com.visionxr.browser.gecko.GeckoBrowserActivity
+import com.visionxr.browser.gecko.SpatialBrowserBridge
+import com.visionxr.browser.gecko.SpatialBrowserHost
 import com.visionxr.camera.CameraController
 import com.visionxr.cv.CvNative
 import com.visionxr.gesture.GestureMath
@@ -54,6 +60,16 @@ class MainActivity : Activity() {
     private val executor = Executors.newSingleThreadExecutor()
     private var lastFrameMs = 0L
     private var cameraStarted = false
+
+    // Embedded spatial UI (assets/web) + GeckoView overlay host. When the
+    // web assets are present this WebView IS the spatial interface and
+    // the native Camera2/tracker stay off (the WebView's getUserMedia
+    // owns the camera). See SpatialBrowserHost/Bridge KDoc.
+    private var spatialWebView: WebView? = null
+    private var spatialHost: SpatialBrowserHost? = null
+    private var spatialEnabled = false
+    private var customView: View? = null
+    private var customViewCallback: WebChromeClient.CustomViewCallback? = null
 
     // Rust host on the laptop, same Wi-Fi. Start it with --host 0.0.0.0.
     // The address can be overridden at launch (see DEFAULT_HOST_URL).
@@ -90,6 +106,7 @@ class MainActivity : Activity() {
                 Gravity.TOP or Gravity.END).apply { setMargins(0, 24, 24, 0) })
         }
         setContentView(root)
+        setupSpatialWebView(root)
 
         arProvider = ArPoseProvider(this)
         var lastPoseStatusMs = 0L
@@ -124,12 +141,24 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        if (spatialEnabled) {
+            // Embedded TS spatial UI owns camera/sensors in the WebView.
+            spatialHost?.onResume()
+            spatialWebView?.onResume()
+            return
+        }
         poseProvider.start()
         // Camera was closed in onPause; reopen if the surface is still alive.
         if (textureView.isAvailable) ensureCameraPermissionThenStart()
     }
 
     override fun onPause() {
+        if (spatialEnabled) {
+            spatialWebView?.onPause()
+            spatialHost?.onPause()
+            super.onPause()
+            return
+        }
         poseProvider.stop()
         // Release the camera so it is not held while the app is in the
         // background (battery, camera lock for other apps, Android may
@@ -141,12 +170,163 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        spatialHost?.onDestroy()
+        spatialHost = null
+        spatialWebView?.let { wv ->
+            (wv.parent as? ViewGroup)?.removeView(wv)
+            wv.destroy()
+        }
+        spatialWebView = null
+        SpatialBrowserBridge.webViewRef = null
         camera?.stop()
         camera = null
         tracker?.close()
         arProvider.close()
         executor.shutdownNow()
         super.onDestroy()
+    }
+
+    // ------------------------------------------------ embedded spatial UI
+    /**
+     * Embeds the TS spatial UI (built web assets) in a trusted WebView
+     * above the native camera texture, plus the GeckoView overlay
+     * container above that. The bridge object is registered ONLY on
+     * this WebView; GeckoView website content never receives it.
+     * Without web assets (local dev build) the native shell runs alone.
+     */
+    private fun setupSpatialWebView(root: FrameLayout) {
+        val hasAssets = try {
+            assets.open("web/index.html").close()
+            true
+        } catch (t: Throwable) {
+            false
+        }
+        if (!hasAssets) {
+            updateStatus("VisionXR native shell — web assets not built (see README build steps).")
+            return
+        }
+        spatialEnabled = true
+        val overlay = FrameLayout(this).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+        }
+        val wv = WebView(this).apply {
+            setBackgroundColor(Color.BLACK)
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                allowFileAccess = false
+                allowContentAccess = false
+                mediaPlaybackRequiresUserGesture = false
+                setSupportMultipleWindows(false)
+                builtInZoomControls = false
+            }
+        }
+        val assetLoader = WebViewAssetLoader.Builder()
+            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .build()
+        wv.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView,
+                request: WebResourceRequest,
+            ): WebResourceResponse? = assetLoader.shouldInterceptRequest(request.url)
+        }
+        wv.webChromeClient = object : WebChromeClient() {
+            override fun onPermissionRequest(request: PermissionRequest) {
+                // Only our own embedded UI origin may use camera/mic/geo.
+                val host = request.origin?.host ?: ""
+                if (host == "visionxr.local") {
+                    request.grant(request.resources)
+                } else {
+                    request.deny()
+                }
+            }
+
+            override fun onShowCustomView(view: View, callback: CustomViewCallback) {
+                if (customView != null) {
+                    callback.onCustomViewHidden()
+                    return
+                }
+                customView = view
+                customViewCallback = callback
+                wv.visibility = View.GONE
+                (wv.parent as? ViewGroup)?.addView(
+                    view,
+                    ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+                )
+            }
+
+            override fun onHideCustomView() {
+                val view = customView ?: return
+                customView = null
+                (view.parent as? ViewGroup)?.removeView(view)
+                customViewCallback?.onCustomViewHidden()
+                customViewCallback = null
+                wv.visibility = View.VISIBLE
+            }
+        }
+        val bridge = SpatialBrowserBridge(
+            activity = this,
+            hostProvider = { getOrCreateSpatialHost(overlay) },
+            isTrustedOrigin = {
+                val u = wv.url ?: ""
+                u.startsWith("https://visionxr.local/") ||
+                    u.startsWith("https://dhalid423-droid.github.io/VisionXR") ||
+                    u.startsWith("http://127.0.0.1:18765") ||
+                    u.startsWith("http://localhost:18765")
+            },
+        )
+        wv.addJavascriptInterface(bridge, "VisionXRNative")
+        SpatialBrowserBridge.webViewRef = wv
+        spatialWebView = wv
+        root.addView(wv, 1, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+        ))
+        root.addView(overlay, 2, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+        ))
+        statusView.visibility = View.GONE
+        wv.loadUrl("https://visionxr.local/assets/web/index.html")
+    }
+
+    private var spatialOverlay: FrameLayout? = null
+
+    private fun getOrCreateSpatialHost(overlay: FrameLayout): SpatialBrowserHost? {
+        spatialOverlay = overlay
+        spatialHost?.let { return it }
+        return try {
+            val host = SpatialBrowserHost(
+                activity = this,
+                overlayContainer = overlay,
+                store = com.visionxr.browser.BrowserStore(this),
+                emit = { json -> SpatialBrowserBridge.emitToWebView(json) },
+            )
+            spatialHost = host
+            host
+        } catch (t: Throwable) {
+            // Gecko unavailable: TS side sees bridge results fail and
+            // shows an explicit retry/fallback message (no silent iframe
+            // swap on Android).
+            spatialHost = null
+            null
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        spatialHost?.onFileResult(requestCode, resultCode, data)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        val wv = spatialWebView
+        if (wv != null && wv.canGoBack()) {
+            wv.goBack()
+        } else {
+            @Suppress("DEPRECATION")
+            super.onBackPressed()
+        }
     }
 
     // ------------------------------------------------------------ permission
@@ -160,6 +340,10 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == BrowserPermissionManager.REQUEST_CODE) {
+            spatialHost?.permissionManager?.onRequestPermissionsResult(requestCode, grantResults)
+            return
+        }
         if (requestCode == REQUEST_CAMERA) {
             if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) startCamera()
             else updateStatus("Camera permission denied — VisionXR needs the back camera.")

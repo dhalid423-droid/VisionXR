@@ -25,6 +25,8 @@ class BrowserTabManager(private val store: BrowserStore) {
     ) {
         var session: GeckoSession? = null
         var savedState: GeckoSession.SessionState? = null
+        /** Owning spatial window id (TS WinRec.id, 0 = main web panel); -1 = standalone tab. */
+        var spatialId: Int = -1
         var canGoBack: Boolean = false
         var canGoForward: Boolean = false
         var loading: Boolean = false

@@ -84,6 +84,21 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358'
+      # The embedded spatial UI: build web-ui/dist and copy it into the
+      # Android assets (MainActivity's trusted WebView loads it via
+      # WebViewAssetLoader; the folder is gitignored/generated).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web-ui/package-lock.json
+      - name: Build embedded web UI into assets
+        working-directory: .
+        run: |
+          npm --prefix web-ui ci
+          npm --prefix web-ui run build
+          mkdir -p apps/android-kotlin/app/src/main/assets/web
+          cp -r web-ui/dist/. apps/android-kotlin/app/src/main/assets/web/
       # The MediaPipe model asset (~8 MB) is not vendored; the app degrades
       # gracefully without it (camera + pose still work), so no download
       # is needed just to compile.

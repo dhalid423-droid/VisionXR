@@ -33,6 +33,7 @@ class GeckoBrowserEngine(
     override var listener: BrowserEngine.Listener? = null
 
     private val geckoView = GeckoView(activity)
+    private val tabViews = HashMap<Int, GeckoView>()
     private var pendingFilePrompt: GeckoSession.PromptDelegate.FilePrompt? = null
     private var pendingFileResult: GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? = null
 
@@ -54,6 +55,20 @@ class GeckoBrowserEngine(
         session.setActive(true)
         session.setFocused(true)
         geckoView.setSession(session)
+    }
+
+    override fun viewForTab(tab: BrowserTabManager.Tab, container: ViewGroup): GeckoView {
+        val view = tabViews.getOrPut(tab.id) { GeckoView(activity) }
+        if (view.parent !== container) {
+            (view.parent as? ViewGroup)?.removeView(view)
+            container.addView(view)
+        }
+        val session = openSessionForTab(tab)
+        session.setActive(true)
+        session.setFocused(true)
+        view.setSession(session)
+        view.tag = session
+        return view
     }
 
     override fun openSessionForTab(tab: BrowserTabManager.Tab, loadInitial: Boolean): GeckoSession {
@@ -87,6 +102,7 @@ class GeckoBrowserEngine(
     }
 
     override fun closeSession(tab: BrowserTabManager.Tab) {
+        tabViews.remove(tab.id)?.let { v -> (v.parent as? ViewGroup)?.removeView(v) }
         discardSession(tab)
         tab.savedState = null
     }

@@ -235,16 +235,31 @@ Two browser surfaces, each honest about its engine:
   runtime behaviour needs a physical device/emulator to confirm — CI
   uploads an installable debug APK (`visionxr-debug-apk` artifact) on
   every push for exactly that test.
-- **Web build — spatial-window browser** (TypeScript): the 360° panels
-  iframe sites inside floating windows. Sites that send
-  `X-Frame-Options`/`frame-ancestors` refuse to embed — nothing bypasses
-  that; use ↗ (new tab) — the old Flash/Puter fetch proxy was removed
-  from the UI: proxied HTML is not a browser engine and must never carry
-  credentials. At most N windows stay loaded (Menu →
-  Browser: 1/2/3 active tabs, default 2); older ones unload to a
-  placeholder and reload on reopen. Navigation history, bookmarks and
-  the search engine (Wikipedia/DuckDuckGo/Google/Bing) live in the pure,
-  unit-tested `browser-core.ts` module and persist across sessions.
+- **Spatial browser windows — one UI, two backends** (TypeScript +
+  Android native): the 360° panels are the spatial window manager
+  (drag/resize/minimize/persist in Three.js). On the **standalone web
+  build** they iframe sites inside floating windows — sites that send
+  `X-Frame-Options`/`frame-ancestors` refuse to embed, nothing bypasses
+  that; use ↗ (new tab). In the **Android app**, the same TS UI runs
+  embedded in a trusted WebView (`MainActivity` + WebViewAssetLoader
+  serving `assets/web` on the secure `visionxr.local` origin) and a
+  v2 bridge (`window.VisionXRNative`, `native-bridge.ts` ⇄
+  `SpatialBrowserBridge`/`SpatialBrowserHost`) drives **real GeckoView
+  overlays**: each spatial window maps to a GeckoSession, the TS side
+  streams the panel's projected screen rect (~11 Hz, change-only), and
+  the host positions a live GeckoView there. Toolbar back/forward/
+  reload/go, minimize/restore/close and navigation state all round-trip
+  through correlated bridge requests; popups from websites arrive as new
+  spatial windows. Rendering limitation (honest): a native Android
+  View is axis-aligned 2D — it follows the panel's screen rect but
+  cannot take the CSS3D perspective skew, so overlays hide while a
+  panel is turned edge-on (ratio check) and reappear facing the user.
+  No screenshots/bitmaps are ever used. At most N windows stay loaded
+  (Menu → Browser: 1/2/3 active tabs, default 2); older ones suspend
+  (iframe unloaded / native session minimized) and reload on reopen.
+  Navigation history, bookmarks and the search engine
+  (Wikipedia/DuckDuckGo/Google/Bing) live in the pure, unit-tested
+  `browser-core.ts` module and persist across sessions.
 
 Windows desktop has no native WebView2 shell (VisionXR's Windows side is
 the Rust host + browser UI); adding one would mean a new desktop app —

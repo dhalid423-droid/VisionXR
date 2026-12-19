@@ -39,6 +39,13 @@ interface BrowserEngine {
     /** Makes [tab]'s session the visible one (creating/restoring as needed). */
     fun activateTab(tab: BrowserTabManager.Tab)
 
+    /**
+     * Multi-window spatial mode: returns a dedicated GeckoView for [tab]
+     * (created once, attached to [container], session set). Used by the
+     * spatial overlay host so several windows can be visible at once.
+     */
+    fun viewForTab(tab: BrowserTabManager.Tab, container: ViewGroup): GeckoView
+
     /** Creates and opens a session for [tab] without attaching it.
      *  When [loadInitial] is false the caller (Gecko) performs the load
      *  itself — used for popup tabs (NavigationDelegate.onNewSession). */

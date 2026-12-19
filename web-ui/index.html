@@ -240,6 +240,9 @@ body.perf-saver #launcher, body.perf-saver #menu, body.perf-saver #flatBar {
 /* Dock button labels: appear on hover/focus above the dock (no layout shift). */
 .dockLbl{position:absolute;left:50%;bottom:calc(100% + 10px);transform:translate(-50%,5px);opacity:0;pointer-events:none;font-size:12.5px;font-weight:700;white-space:nowrap;color:var(--ink);background:rgba(10,13,22,.9);border:1px solid rgba(255,255,255,.18);border-radius:999px;padding:4px 11px;transition:opacity .16s var(--spring),transform .16s var(--spring)}
 .hudb:hover .dockLbl,.hudb:focus-visible .dockLbl{opacity:1;transform:translate(-50%,0)}
+/* Native GeckoView placeholder (live GeckoView overlay sits on top). */
+.wnative{position:absolute;inset:0;display:grid;place-content:center;text-align:center;color:#8fd8ff;font-weight:700;font-size:15px;background:radial-gradient(420px 220px at 50% 30%,rgba(94,224,255,.14),transparent 70%),#0a0d18;border-radius:14px}
+.wnative[hidden]{display:none}
 /* Minimized floating window: body hidden, iframe suspended by JS. */
 .winpanel.minwin .wbox{display:none}
 .winpanel.minwin .waddr{opacity:.55;width:120px}

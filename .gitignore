@@ -6,5 +6,7 @@ web-ui/dist/
 apps/android-kotlin/.gradle/
 apps/android-kotlin/app/build/
 apps/android-kotlin/app/src/main/assets/hand_landmarker.task
+# Generated: web-ui/dist copied into Android assets at build time (see ci.yml)
+apps/android-kotlin/app/src/main/assets/web/
 apps/android-kotlin/local.properties
 *.user

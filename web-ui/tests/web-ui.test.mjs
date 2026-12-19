@@ -46,7 +46,7 @@ import {
 import { cameraAttempts, isFatalCameraError, otherFacing, facingLabel } from '../dist/camera.js';
 import { calcInitial, calcPress, parseNotes, serializeNotes, noteWordCount } from '../dist/apps.js';
 import { parseVoiceCommand } from '../dist/voice.js';
-import { parseNativeBrowserState, getNativeBridge, openNativeBrowser } from '../dist/native-bridge.js';
+import { parseNativeStateEvent, sanitizeNativeRect, detectNativeBridge, NativeBridgeClient } from '../dist/native-bridge.js';
 import { perfLabel } from '../dist/perf.js';
 import { smoothLandmarks, mouseLookAngles } from '../dist/gestures.js';
 import {
@@ -525,22 +525,43 @@ test('voice parser: apps, open/search prefixes, actions, unknown', () => {
   assert.equal(parseVoiceCommand('blargh unknown words'), null);
 });
 
-test('native bridge: state validation + absent bridge is honest', () => {
+test('native bridge v2: state validation, rect sanitize, request correlation', async () => {
   assert.deepEqual(
-    parseNativeBrowserState({ url: 'https://example.com/', title: 'Ex', loading: true, canGoBack: true }),
-    { url: 'https://example.com/', title: 'Ex', loading: true, canGoBack: true, canGoForward: false },
+    parseNativeStateEvent({ type: 'state', windowId: 3, url: 'https://example.com/', title: 'Ex', loading: true, progress: 42, canGoBack: true }),
+    { type: 'state', windowId: 3, url: 'https://example.com/', title: 'Ex', loading: true, progress: 42, canGoBack: true },
   );
-  assert.equal(parseNativeBrowserState({ url: 'javascript:alert(1)' }), null);
-  assert.equal(parseNativeBrowserState({ url: 'file:///etc/passwd' }), null);
-  assert.equal(parseNativeBrowserState({ url: 42 }), null);
-  assert.equal(parseNativeBrowserState(null), null);
-  assert.equal(getNativeBridge({}), null);
-  assert.equal(openNativeBrowser('https://example.com/', {}), false);
-  let opened = '';
-  const fake = { VisionXRNative: { version: 1, openBrowser: (u) => { opened = u; } } };
-  assert.equal(openNativeBrowser('https://example.com/a', fake), true);
-  assert.equal(opened, 'https://example.com/a');
-  assert.equal(getNativeBridge({ VisionXRNative: { version: 0, openBrowser: () => {} } }), null);
+  assert.equal(parseNativeStateEvent({ type: 'state', url: 'javascript:alert(1)' }).url, undefined);
+  assert.equal(parseNativeStateEvent({ type: 'state', url: 'file:///etc/passwd' }).url, undefined);
+  assert.equal(parseNativeStateEvent({ type: 'nope' }), null);
+  assert.equal(parseNativeStateEvent(null), null);
+  assert.deepEqual(
+    sanitizeNativeRect({ left: 10.6, top: -5, width: 99999, height: 100, visible: true }),
+    { left: 11, top: -5, width: 10000, height: 100, visible: true },
+  );
+  assert.equal(sanitizeNativeRect('junk'), null);
+  assert.equal(detectNativeBridge({}), null);
+  assert.equal(detectNativeBridge({ VisionXRNative: { version: 1, postMessage: () => {} } }), null);
+
+  const sent = [];
+  const events = [];
+  const win = {
+    VisionXRNative: { version: 2, postMessage: (s) => sent.push(JSON.parse(s)) },
+  };
+  const client = NativeBridgeClient.connect((e) => events.push(e), win);
+  assert.ok(client);
+  const p = client.request({ type: 'open', windowId: 7, url: 'https://example.com/' });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].v, 2);
+  assert.equal(sent[0].type, 'open');
+  assert.equal(sent[0].windowId, 7);
+  win.__visionxrNativeEvent(JSON.stringify({ type: 'result', id: sent[0].id, ok: true }));
+  assert.equal(await p, true);
+  win.__visionxrNativeEvent(JSON.stringify({ type: 'state', windowId: 7, url: 'https://example.com/a', loading: false }));
+  assert.equal(events.length, 1);
+  assert.equal(events[0].url, 'https://example.com/a');
+  client.fire({ type: 'rect', windowId: 7, rect: { left: 0, top: 0, width: 100, height: 50, visible: true } });
+  assert.equal(sent[1].type, 'rect');
+  assert.equal(sent[1].rect.width, 100);
 });
 
 test('browser-core: search engines + settings clamps and round-trip', () => {

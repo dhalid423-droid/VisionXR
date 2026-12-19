@@ -55,6 +55,7 @@ import { embedUrl, isYouTubeOrigin, parseYouTubeId, ytCommand, YT_PLAYING } from
 import { forecastUrl, nextHours, wmoInfo } from './weather.js';
 import {
   BROWSER_SHORTCUTS,
+  DEFAULT_BROWSER_URL,
   bookmarkName,
   defaultHostAddr,
   resolveServiceUrl,
@@ -79,8 +80,7 @@ import {
   type CalcState,
 } from './apps.js';
 import { parseVoiceCommand, type VoiceCommand } from './voice.js';
-import { DEFAULT_BROWSER_URL } from './browser.js';
-import { openNativeBrowser } from './native-bridge.js';
+import { NativeBridgeClient, type NativeStateEvent } from './native-bridge.js';
 import {
   PERF_PROFILES,
   perfById,
@@ -575,7 +575,7 @@ const web = makePanel(
      <button data-act="wStar" class="wStarB" title="Bookmark this page">☆</button>
      <a class="btn wOpen" target="_blank" rel="noopener" title="Open outside this panel">↗</a>
      <button data-act="flat" data-p="web">👆 Touch</button><button data-act="wClose">✕</button></div>
-   <div class="wbox"><iframe class="wf" referrerpolicy="no-referrer"></iframe><div class="wload"><span class="wspin"></span>Loading…</div><div class="wtip">Blank? Ei site embed block kore. ↗ dabun — notun tab-e khulbe.</div><div class="wstart show"><div class="wstartTitle">🌐 VisionXR Browser</div><p>Address bar-e URL/search likhun, ba nicher shortcut theke khulun</p><div class="tiles">${BROWSER_SHORTCUTS.map((s) => `<button data-act="wGo" data-u="${s.url}">${s.icon} ${s.name}</button>`).join('')}</div></div></div>
+   <div class="wbox"><iframe class="wf" referrerpolicy="no-referrer"></iframe><div class="wload"><span class="wspin"></span>Loading…</div><div class="wtip">Blank? Ei site embed block kore. ↗ dabun — notun tab-e khulbe.</div><div class="wnative" hidden>🦎 GeckoView native browser</div><div class="wstart show"><div class="wstartTitle">🌐 VisionXR Browser</div><p>Address bar-e URL/search likhun, ba nicher shortcut theke khulun</p><div class="tiles">${BROWSER_SHORTCUTS.map((s) => `<button data-act="wGo" data-u="${s.url}">${s.icon} ${s.name}</button>`).join('')}</div></div></div>
    <div class="wlinks svcLinks">${shortcutLinksHtml()}</div>
    <div class="wlinks wmarks" hidden></div>`,
 );
@@ -635,6 +635,10 @@ interface WinRec {
   suspended: boolean;
   lastUsed: number;
   id: number;
+  /** Driven by the native GeckoView host instead of the iframe. */
+  native?: boolean;
+  nativeOpened?: boolean;
+  loading?: boolean;
 }
 const wins: WinRec[] = [];
 let winSeq = 0;
@@ -652,7 +656,7 @@ const WIN_HTML = `
     <button data-wact="small" title="Smaller">−</button><button data-wact="big" title="Bigger">+</button>
     <button data-wact="close" class="kgo" title="Close window">✕</button>
   </div>
-  <div class="wbox winbox"><iframe class="wf" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe><div class="wload"><span class="wspin"></span>Loading…</div><div class="wtip">Blank? Ei site iframe block kore — ↗ dabun (bairer tab-e khulbe).</div><div class="wsusp" hidden><p>Tab unloaded to save memory</p><button data-wact="resume">Open tab</button></div></div>
+  <div class="wbox winbox"><iframe class="wf" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe><div class="wload"><span class="wspin"></span>Loading…</div><div class="wtip">Blank? Ei site iframe block kore — ↗ dabun (bairer tab-e khulbe).</div><div class="wnative" hidden>🦎 GeckoView native browser</div><div class="wsusp" hidden><p>Tab unloaded to save memory</p><button data-wact="resume">Open tab</button></div></div>
   <div class="grab"></div>`;
 
 function winOf(el: HTMLElement | null): WinRec | null {
@@ -676,9 +680,12 @@ function relYawOf(o: PanelObj): number {
 function winLoad(w: WinRec, input: string, push = true): void {
   let u = resolveBrowserInput(input, browserSettings);
   // YouTube watch/shorts links cannot be framed — swap to the embed URL so
-  // the video actually plays inside the floating 360° window.
-  const ytId = parseYouTubeId(u);
-  if (ytId) u = embedUrl(ytId, location.origin);
+  // the video actually plays inside the floating 360° window. (Native
+  // GeckoView loads the watch page directly, no swap needed there.)
+  if (!nativeBridge) {
+    const ytId = parseYouTubeId(u);
+    if (ytId) u = embedUrl(ytId, location.origin);
+  }
   w.url = u;
   w.suspended = false;
   w.lastUsed = performance.now();
@@ -688,6 +695,29 @@ function winLoad(w: WinRec, input: string, push = true): void {
   const f = q(w.o, '.wf') as HTMLIFrameElement;
   const addr = q(w.o, '.winaddr') as HTMLInputElement;
   const load = q(w.o, '.wload') as HTMLElement;
+  if (nativeBridge) {
+    w.native = true;
+    f.style.display = 'none';
+    (q(w.o, '.wnative') as HTMLElement).hidden = false;
+    addr.value = u;
+    (q(w.o, '.winopen') as HTMLAnchorElement).href = u;
+    load.style.display = 'flex';
+    w.loading = true;
+    const first = !w.nativeOpened;
+    w.nativeOpened = true;
+    void nativeBridge
+      .request({ type: first ? 'open' : 'navigate', windowId: w.id, url: u })
+      .then((ok) => {
+        if (!ok) {
+          w.loading = false;
+          load.style.display = 'none';
+          toast('🦎 GeckoView khulche na — ↗ external ba abar try korun');
+        }
+      });
+    w.title = bookmarkName(u);
+    w.o.element.title = w.title;
+    return;
+  }
   f.src = u;
   addr.value = u;
   (q(w.o, '.winopen') as HTMLAnchorElement).href = u;
@@ -766,6 +796,7 @@ function spawnWindow(
 function closeWin(w: WinRec): void {
   const i = wins.indexOf(w);
   if (i < 0) return;
+  if (w.native) nativeBridge?.fire({ type: 'close', windowId: w.id });
   if (flatO === w.o) flatOff();
   wins.splice(i, 1);
   const pi = panelList.indexOf(w.o);
@@ -782,6 +813,9 @@ function closeAllWins(): void {
 /** Unload a window's iframe (URL/history kept) to free memory/CPU. */
 function suspendWin(w: WinRec): void {
   if (w.suspended) return;
+  if (w.native) {
+    nativeBridge?.fire({ type: 'minimize', windowId: w.id });
+  }
   const f = q(w.o, '.wf') as HTMLIFrameElement;
   f.removeAttribute('src');
   w.suspended = true;
@@ -796,6 +830,12 @@ function resumeWin(w: WinRec): void {
   w.lastUsed = performance.now();
   const s = w.o.element.querySelector('.wsusp') as HTMLElement | null;
   if (s) s.hidden = true;
+  if (w.native) {
+    nativeBridge?.fire({ type: 'restore', windowId: w.id });
+    void nativeBridge?.request({ type: 'setActive', windowId: w.id });
+    enforceWinBudget(w);
+    return;
+  }
   winLoad(w, w.url, false);
   enforceWinBudget(w);
 }
@@ -816,6 +856,109 @@ function enforceWinBudget(keep: WinRec): void {
   }
 }
 
+// ------------------------------------------------- native GeckoView bridge
+// When the Android app embeds this UI, window.VisionXRNative drives real
+// GeckoView overlays (SpatialBrowserHost) instead of iframes. Absent
+// bridge = standalone web build = iframe fallback (labelled in-panel).
+let nativeBridge: NativeBridgeClient | null = null;
+let webNativeActive = false;
+const nativeRectKeys = new Map<number, string>();
+let lastNativeRectSync = 0;
+const WEB_PANEL_WIN_ID = 0;
+
+function spawnNativeWindow(nativeId: number, url: string): void {
+  const saved = nativeBridge;
+  nativeBridge = null; // avoid winLoad opening a duplicate native session
+  const w = spawnWindow(url, { silent: true });
+  nativeBridge = saved;
+  if (!w) return;
+  const at = wins.indexOf(w);
+  if (at >= 0) wins.splice(at, 1);
+  w.id = nativeId;
+  winSeq = Math.max(winSeq, nativeId);
+  wins.push(w);
+  w.native = true;
+  w.nativeOpened = true;
+  w.url = url;
+  const f = q(w.o, '.wf') as HTMLIFrameElement;
+  f.style.display = 'none';
+  f.removeAttribute('src');
+  (q(w.o, '.wnative') as HTMLElement).hidden = false;
+  (q(w.o, '.wload') as HTMLElement).style.display = 'none';
+  (q(w.o, '.winaddr') as HTMLInputElement).value = url;
+  front(w.o);
+  toast('🦎 Popup tab — GeckoView-te khulche');
+}
+
+function onNativeEvent(e: NativeStateEvent): void {
+  if (e.type === 'popup' && e.windowId != null) {
+    spawnNativeWindow(e.windowId, e.url || 'about:blank');
+    return;
+  }
+  if (e.type === 'download') {
+    toast(e.ok ? `⬇ Downloaded: ${e.name ?? ''}` : `Download fail: ${e.name ?? ''}`);
+    return;
+  }
+  if (e.type !== 'state' || e.windowId == null) return;
+  if (e.windowId === WEB_PANEL_WIN_ID) {
+    const addr = q(web, '.waddr') as HTMLInputElement | null;
+    if (addr && e.url) addr.value = e.url;
+    const load = q(web, '.wload') as HTMLElement | null;
+    if (load) load.style.display = e.loading ? 'flex' : 'none';
+    if (e.error) toast(e.error);
+    return;
+  }
+  const w = wins.find((x) => x.id === e.windowId);
+  if (!w) return;
+  if (e.url) {
+    w.url = e.url;
+    (q(w.o, '.winaddr') as HTMLInputElement).value = e.url;
+    (q(w.o, '.winopen') as HTMLAnchorElement).href = e.url;
+  }
+  if (e.title) {
+    w.title = e.title;
+    w.o.element.title = e.title;
+  }
+  w.loading = e.loading === true;
+  (q(w.o, '.wload') as HTMLElement).style.display = w.loading ? 'flex' : 'none';
+  if (e.error) toast(e.error);
+}
+
+nativeBridge = NativeBridgeClient.connect(onNativeEvent);
+
+/** Mirror each native window's projected screen rect to its GeckoView
+ *  overlay (~11 Hz, only when changed). Edge-on panels (rect much
+ *  narrower than layout width) hide the overlay — a 2D native view
+ *  cannot follow CSS3D perspective skew (documented limitation). */
+function syncNativeRects(now: number): void {
+  if (!nativeBridge || now - lastNativeRectSync < 90) return;
+  lastNativeRectSync = now;
+  const send = (id: number, panelEl: HTMLElement, hidden: boolean): void => {
+    const box = panelEl.querySelector('.wbox') as HTMLElement | null;
+    if (!box) return;
+    const r = box.getBoundingClientRect();
+    const layoutW = box.offsetWidth || r.width;
+    const ratio = layoutW > 0 ? r.width / layoutW : 0;
+    const visible =
+      !hidden && !panelEl.classList.contains('minwin') && r.width > 24 && r.height > 24 && ratio > 0.45;
+    const rect = {
+      left: Math.round(r.left),
+      top: Math.round(r.top),
+      width: Math.max(0, Math.round(r.width)),
+      height: Math.max(0, Math.round(r.height)),
+      visible,
+    };
+    const key = `${rect.left},${rect.top},${rect.width},${rect.height},${visible ? 1 : 0}`;
+    if (nativeRectKeys.get(id) === key) return;
+    nativeRectKeys.set(id, key);
+    nativeBridge!.fire({ type: 'rect', windowId: id, rect });
+  };
+  for (const w of wins) {
+    if (w.native) send(w.id, w.o.element, w.o.element.hidden || w.suspended);
+  }
+  if (webNativeActive) send(WEB_PANEL_WIN_ID, web.element, web.element.hidden);
+}
+
 function runWinAct(b: HTMLElement): void {
   const w = winOf(b);
   if (!w) return;
@@ -823,16 +966,28 @@ function runWinAct(b: HTMLElement): void {
   setTimeout(() => b.classList.remove('flash'), 180);
   const act = b.dataset.wact;
   if (act === 'back') {
-    const prev = w.nav.back();
-    if (prev) winLoad(w, prev, false);
-    else toast('Nothing to go back to');
+    if (w.native) {
+      void nativeBridge?.request({ type: 'goBack', windowId: w.id });
+    } else {
+      const prev = w.nav.back();
+      if (prev) winLoad(w, prev, false);
+      else toast('Nothing to go back to');
+    }
   } else if (act === 'fwd') {
-    const nxt = w.nav.forward();
-    if (nxt) winLoad(w, nxt, false);
-    else toast('Nothing to go forward to');
+    if (w.native) {
+      void nativeBridge?.request({ type: 'goForward', windowId: w.id });
+    } else {
+      const nxt = w.nav.forward();
+      if (nxt) winLoad(w, nxt, false);
+      else toast('Nothing to go forward to');
+    }
   } else if (act === 'reload') {
-    const f = q(w.o, '.wf') as HTMLIFrameElement;
-    if (f.src) f.src = f.src;
+    if (w.native) {
+      void nativeBridge?.request({ type: w.loading ? 'stopLoading' : 'reload', windowId: w.id });
+    } else {
+      const f = q(w.o, '.wf') as HTMLIFrameElement;
+      if (f.src) f.src = f.src;
+    }
   } else if (act === 'go') {
     winLoad(w, (q(w.o, '.winaddr') as HTMLInputElement).value);
   } else if (act === 'min') {
@@ -1145,6 +1300,9 @@ function resizeP(o: PanelObj, k: number): void {
 function front(o: PanelObj): void {
   o.element.hidden = false;
   toggleMenu(false);
+  if ((o as any) === web && webNativeActive) {
+    nativeBridge?.fire({ type: 'restore', windowId: WEB_PANEL_WIN_ID });
+  }
   const w = wins.find((x) => x.o === o);
   if (w && w.suspended) resumeWin(w);
   else if (w) {
@@ -1772,6 +1930,16 @@ function setWebFrame(u: string): void {
   const f = q(web, '.wf') as HTMLIFrameElement;
   const addr = q(web, '.waddr') as HTMLInputElement | null;
   const load = q(web, '.wload') as HTMLElement | null;
+  if (nativeBridge) {
+    webNativeActive = true;
+    f.style.display = 'none';
+    (q(web, '.wnative') as HTMLElement).hidden = false;
+    q(web, '.wOpen').href = u;
+    if (addr) addr.value = u;
+    if (load) load.style.display = 'flex';
+    syncStar(u);
+    return;
+  }
   f.src = u;
   q(web, '.wOpen').href = u;
   if (addr) addr.value = u;
@@ -1785,7 +1953,13 @@ function openWeb(u: string, push = true): void {
   u = resolveBrowserInput(u, browserSettings);
   if (push) webNav.push(u);
   setWebFrame(u);
-  toast('Loading… blank hole site embed block kore — ↗ diye bairer tab-e khulun');
+  if (nativeBridge) {
+    const first = !webNativeActive;
+    webNativeActive = true;
+    void nativeBridge.request({ type: first ? 'open' : 'navigate', windowId: WEB_PANEL_WIN_ID, url: u });
+  } else {
+    toast('Loading… blank hole site embed block kore — ↗ diye bairer tab-e khulun');
+  }
   if (web.element.hidden) front(web);
 }
 renderBookmarks();
@@ -2029,11 +2203,19 @@ const acts: Record<string, (el: HTMLElement) => void> = {
     toggleMenu(false);
   },
   wBack: () => {
+    if (webNativeActive && nativeBridge) {
+      void nativeBridge.request({ type: 'goBack', windowId: WEB_PANEL_WIN_ID });
+      return;
+    }
     const prev = webNav.back();
     if (prev) openWeb(prev, false);
     else toast('Nothing to go back to');
   },
   wFwd: () => {
+    if (webNativeActive && nativeBridge) {
+      void nativeBridge.request({ type: 'goForward', windowId: WEB_PANEL_WIN_ID });
+      return;
+    }
     const nxt = webNav.forward();
     if (nxt) openWeb(nxt, false);
     else toast('Nothing to go forward to');
@@ -2046,10 +2228,11 @@ const acts: Record<string, (el: HTMLElement) => void> = {
   voice: () => toggleVoice(),
   nativeBrowser: () => {
     const target = document.querySelector<HTMLInputElement>('#wurl')?.value.trim() || DEFAULT_BROWSER_URL;
-    if (openNativeBrowser(target)) {
-      toast('🦎 GeckoView native browser khulche…');
+    if (nativeBridge) {
+      spawnWindow(target);
+      toast('🦎 GeckoView spatial window khulche…');
     } else {
-      toast('🦎 Asli GeckoView browser Android app-e ache (🌐 Browser button) — web build-e ↗ external / ei panel use korun');
+      toast('🦎 Asli GeckoView browser Android app-e ache — web build-e iframe fallback (↗ external use korun)');
       openWeb(target);
     }
   },
@@ -2085,11 +2268,16 @@ const acts: Record<string, (el: HTMLElement) => void> = {
     toast(added ? '★ Bookmark save hoyeche' : 'Bookmark sorano hoyeche');
   },
   wReload: () => {
+    if (webNativeActive && nativeBridge) {
+      void nativeBridge.request({ type: 'reload', windowId: WEB_PANEL_WIN_ID });
+      return;
+    }
     const f = q(web, '.wf') as HTMLIFrameElement;
     if (f.src) f.src = f.src;
   },
   wClose: () => {
     flatOff();
+    if (webNativeActive) nativeBridge?.fire({ type: 'minimize', windowId: WEB_PANEL_WIN_ID });
     web.element.hidden = true;
   },
   ytHere: () => front(vid),
@@ -3320,6 +3508,7 @@ function loop(now: number): void {
     glHadObjects = false;
   }
   if (!flatO) css.render(scene, camera);
+  syncNativeRects(now);
   if (now - fpsT > 1000) {
     fps = renderFrames;
     renderFrames = 0;

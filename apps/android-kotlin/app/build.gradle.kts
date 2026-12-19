@@ -68,6 +68,8 @@ dependencies {
     // 2.2.10 compiler — 150+ pulls stdlib 2.3/2.4 and fails compilation
     // ("compiled with an incompatible version of Kotlin"). See README.
     implementation("org.mozilla.geckoview:geckoview:145.0.20251124145406")
+    // Serves the embedded TS spatial UI from assets/ on a secure origin.
+    implementation("androidx.webkit:webkit:1.12.1")
     // MediaPipe Tasks Vision hand landmarker (same 0.10.14 generation as web).
     implementation("com.google.mediapipe:tasks-vision:0.10.14")
     // Deliberately no AndroidX/CameraX: camera is framework Camera2.
