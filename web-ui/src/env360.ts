@@ -81,7 +81,7 @@ void main() {
     col += vec3(0.15, 0.06, 0.32) * smoothstep(0.55, 0.95, n) * 0.8;
     col += vec3(0.03, 0.16, 0.3) * smoothstep(0.6, 0.95, n2) * 0.6;
     col += vec3(1.0) * (starLayer(d, 120.0) + starLayer(d, 260.0) * 0.7);
-  } else {
+  } else if (uEnv < 4.5) {
     // Studio: soft cool gradient with a perspective floor grid.
     col = mix(vec3(0.12, 0.14, 0.2), vec3(0.035, 0.045, 0.075), smoothstep(-0.05, 0.8, y));
     col += vec3(0.18, 0.22, 0.32) * pow(max(1.0 - abs(y) * 1.4, 0.0), 5.0) * 0.55;
@@ -92,6 +92,21 @@ void main() {
       vec3 floorCol = vec3(0.025, 0.032, 0.055)
                     + vec3(0.12, 0.2, 0.3) * line * (1.0 - smoothstep(0.0, 0.5, -y));
       col = mix(col, floorCol, smoothstep(0.0, -0.05, y));
+    }
+  } else {
+    // Nature: clear-sky gradient, soft sun, layered green hills below.
+    col = mix(vec3(0.36, 0.62, 0.92), vec3(0.62, 0.82, 0.98), smoothstep(-0.05, 0.55, y));
+    vec3 sunDirN = normalize(vec3(-0.5, 0.45, -0.7));
+    float sdN = max(dot(d, sunDirN), 0.0);
+    col += vec3(1.0, 0.95, 0.8) * pow(sdN, 90.0) * 0.7;
+    col += vec3(1.0, 0.95, 0.85) * smoothstep(0.9993, 0.9998, sdN) * 1.6;
+    float hills = noise(vec3(d.x * 2.2, 0.0, d.z * 2.2));
+    float horizon = -0.06 - hills * 0.16;
+    if (y < horizon) {
+      float shade = 0.55 + noise(d * 6.0) * 0.45;
+      vec3 ground = mix(vec3(0.10, 0.28, 0.12), vec3(0.22, 0.45, 0.18), shade);
+      ground += vec3(0.05, 0.08, 0.02) * noise(d * 14.0);
+      col = mix(col, ground, smoothstep(0.0, -0.06, y - horizon));
     }
   }
 

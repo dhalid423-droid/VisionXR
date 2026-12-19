@@ -15,10 +15,15 @@ import java.util.Locale
  * compiles and is tested on the desktop JVM. JSON is built/parsed by hand
  * for the two fixed shapes above — keep it that way unless the protocol
  * (protocol/README.md) grows real structure.
+ *
+ * Auth parity with the web cast client: when the host runs with
+ * `--token`/`VISIONXR_TOKEN`, pass the same token here and every request
+ * carries `x-visionxr-token` (never logged, never put in the URL).
  */
 class HostClient(
     private val baseUrl: String = "http://192.168.1.10:18765",
     private val timeoutMs: Int = 3000,
+    private val authToken: String? = null,
 ) {
     private fun request(method: String, path: String, body: String?): String? {
         var conn: HttpURLConnection? = null
@@ -27,6 +32,7 @@ class HostClient(
                 requestMethod = method
                 connectTimeout = timeoutMs
                 readTimeout = timeoutMs
+                tokenHeaderValue(authToken)?.let { setRequestProperty("x-visionxr-token", it) }
                 if (body != null) {
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json")
@@ -51,6 +57,9 @@ class HostClient(
     }
 
     companion object {
+        /** Header value for the optional pairing token (null = send none). */
+        fun tokenHeaderValue(token: String?): String? = token?.trim()?.takeIf { it.isNotEmpty() }
+
         fun buildHandJson(flat: FloatArray): String {
             val sb = StringBuilder("{\"landmarks\":[")
             var hands = 0

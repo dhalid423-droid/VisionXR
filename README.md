@@ -50,7 +50,7 @@ Legend: ✅ implemented + tested here · 🟡 implemented, not device-tested ·
 | Pop game (60 s) | | | | ▦ screen-space balloons (original: WebGL 3D) |
 | Palm app-ring (Weather, Time, Browser) | | | | ✅ |
 | **360° VR display** (world-anchored ring, phone gyro look-around) | | | | ✅ WebGL procedural 360° sky: Aurora / Sunset / Deep space / Studio + camera passthrough |
-| **Open anything** floating 360° windows (URL/search, nav history, resize, Flash, touch mode, persisted) | | | | ✅ external sites that refuse iframes fall back to ⚡ Flash (Puter fetch) or ↗ tab |
+| **Open anything** floating 360° windows (URL/search, nav history, resize, minimize, touch mode, persisted) | | | | ✅ external sites that refuse iframes fall back to ↗ tab (Flash/Puter proxy removed for security) |
 | **360° compass HUD + environment picker + fullscreen/wake lock** | | | | ✅ |
 | **Phone launcher** (`run-phone.ps1`: host + HTTPS tunnel + QR) | | | | ✅ localtunnel → cloudflared → localhost.run fallback → LAN URL |
 | Touch drag / double-tap focus / flat touch mode | | | | ✅ |
@@ -128,11 +128,10 @@ in a world-anchored ring around you, the compass strip (top) and
 **＋ Open anything** are always visible — there is no separate "VR mode" to
 enter. Turn the phone (or drag empty background) to look around; the compass
 marks every panel/window. **＋ Open anything** opens a floating window in
-front of you: type a URL/search or pick a chip (⚡ Flash Browser,
-Wikipedia, Maps, YouTube, Weather, Clock, Stocks, Spotify, PS5 Cast…).
-Windows have ←/→/⟳/address/Go, ⚡ (opens the page through the vendored Flash
-Browser's Puter fetch), ↗ (new tab), 👆 Touch (full-size flat mode for
-typing/interaction), −/+, ✕, and stay anchored where you opened them.
+front of you: type a URL/search or pick a chip (Browser,
+Wikipedia, Maps, YouTube, Notes, Calculator, Gallery, Weather, Clock, Stocks, Spotify, PS5 Cast…).
+Windows have ←/→/⟳/address/Go, ↗ (new tab), 👆 Touch (full-size flat mode for
+typing/interaction), −/+, — (minimize: iframe suspends, URL kept), ✕, and stay anchored where you opened them.
 Windows + environment persist in `visionxr-layout-v2`. Panels are always
 world-anchored (never screen-locked), so the layout stays put while the
 phone turns; dragging a panel re-anchors just that panel.
@@ -181,10 +180,16 @@ Two browser surfaces, each honest about its engine:
   metadata + in-memory saved-state; exactly one WebView is alive and
   inactive tabs restore lazily. Persistent cookies/storage (WebView
   profile), history/bookmarks/downloads in `BrowserStore`, SAF file
-  uploads, DownloadManager downloads, fullscreen video, SSL errors are
-  hard-cancelled (never proceeded past), site camera/mic/location
-  permission requests are denied by default, and no JavaScript bridge is
-  exposed. A WebView cannot be composited into the camera/Three.js view
+  uploads, DownloadManager downloads, fullscreen video, find-in-page,
+  SSL errors are hard-cancelled (never proceeded past), file/content
+  access is off, Safe Browsing is on, mixed content is never allowed,
+  only http/https/about load in-page (tel/mailto/sms/geo/market go
+  external; javascript:/data:/file:/blob:/content: and unknown schemes
+  are blocked), and site camera/mic/location requests require an
+  explicit per-origin prompt dialog (dismiss = deny; the OS runtime
+  permission still applies). No JavaScript bridge is exposed; there is
+  no reader mode or private-profile WebView (platform has neither API
+  for an embedded WebView). A WebView cannot be composited into the camera/Three.js view
   without per-frame pixel copying, so it presents full-screen over the
   spatial shell instead of pretending to be a 3D texture. Limitations:
   popup/`target=_blank` windows are not adopted (no supported transport
@@ -197,8 +202,9 @@ Two browser surfaces, each honest about its engine:
 - **Web build — spatial-window browser** (TypeScript): the 360° panels
   iframe sites inside floating windows. Sites that send
   `X-Frame-Options`/`frame-ancestors` refuse to embed — nothing bypasses
-  that; use ⚡ Flash (Puter fetch proxy, not a real engine — never for
-  credentials) or ↗ (new tab). At most N windows stay loaded (Menu →
+  that; use ↗ (new tab) — the old Flash/Puter fetch proxy was removed
+  from the UI: proxied HTML is not a browser engine and must never carry
+  credentials. At most N windows stay loaded (Menu →
   Browser: 1/2/3 active tabs, default 2); older ones unload to a
   placeholder and reload on reopen. Navigation history, bookmarks and
   the search engine (Wikipedia/DuckDuckGo/Google/Bing) live in the pure,
@@ -295,8 +301,8 @@ tools\rust-build.bat    # vcvars64 + cargo build
 - No auth on the host API: LAN/trusted networks only.
 - 360° VR is phone-browser based (WebGL sky + CSS3D panels, no WebXR
   headset/stereo yet); external sites that send `X-Frame-Options`/CSP frame
-  blocks cannot be embedded directly — use ⚡ Flash (Puter fetch, first use
-  shows Puter's Continue popup) or ↗ new tab.
+  blocks cannot be embedded directly — use ↗ new tab (the Insecure
+  Flash/Puter proxy UI was removed; the vendored files remain dormant).
 - Free HTTPS tunnels are best-effort: localtunnel adds a one-time IP
   confirmation page in the phone browser, cloudflared quick tunnels can hit
   429 or fail DNS registration on some networks, and localhost.run throttles

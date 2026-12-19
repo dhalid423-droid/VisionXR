@@ -2,7 +2,7 @@
 // spatial-window slot picking. Pure module (no three.js import) so the
 // node test suite can exercise it.
 
-export type VrEnvId = 'pass' | 'aurora' | 'sunset' | 'space' | 'studio';
+export type VrEnvId = 'pass' | 'aurora' | 'sunset' | 'space' | 'studio' | 'nature';
 
 export interface VrEnv {
   id: VrEnvId;
@@ -19,6 +19,7 @@ export const VR_ENVS: VrEnv[] = [
   { id: 'sunset', name: 'Sunset', icon: '🌅', shader: 2 },
   { id: 'space', name: 'Deep space', icon: '🚀', shader: 3 },
   { id: 'studio', name: 'Studio', icon: '🏛', shader: 4 },
+  { id: 'nature', name: 'Nature', icon: '🌿', shader: 5 },
 ];
 
 /** Resolve a stored/unknown id. Default: Aurora (immersive 360°). */

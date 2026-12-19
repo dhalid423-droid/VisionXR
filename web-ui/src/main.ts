@@ -71,6 +71,15 @@ import {
   type BrowserSettings,
 } from './browser-core.js';
 import {
+  calcInitial,
+  calcPress,
+  parseNotes,
+  serializeNotes,
+  noteWordCount,
+  type CalcState,
+} from './apps.js';
+import { parseVoiceCommand, type VoiceCommand } from './voice.js';
+import {
   PERF_PROFILES,
   perfById,
   nextPerf,
@@ -562,7 +571,6 @@ const web = makePanel(
      <input class="waddr" placeholder="🔍 Search or type a URL — jekono kichu khulun" autocomplete="off" autocapitalize="off">
      <button data-act="wAddrGo" class="kgo">Go</button>
      <button data-act="wStar" class="wStarB" title="Bookmark this page">☆</button>
-     <button data-act="flashOpen" title="Flash Browser — GitHub tabbed browser">⚡ Flash</button>
      <a class="btn wOpen" target="_blank" rel="noopener" title="Open outside this panel">↗</a>
      <button data-act="flat" data-p="web">👆 Touch</button><button data-act="wClose">✕</button></div>
    <div class="wbox"><iframe class="wf" referrerpolicy="no-referrer"></iframe><div class="wload"><span class="wspin"></span>Loading…</div><div class="wtip">Blank? Ei site embed block kore. ↗ dabun — notun tab-e khulbe.</div><div class="wstart show"><div class="wstartTitle">🌐 VisionXR Browser</div><p>Address bar-e URL/search likhun, ba nicher shortcut theke khulun</p><div class="tiles">${BROWSER_SHORTCUTS.map((s) => `<button data-act="wGo" data-u="${s.url}">${s.icon} ${s.name}</button>`).join('')}</div></div></div>
@@ -636,13 +644,13 @@ const WIN_HTML = `
     <button data-wact="reload" title="Reload">⟳</button>
     <input class="waddr winaddr" placeholder="🔍 URL / search" autocomplete="off" autocapitalize="off" spellcheck="false">
     <button data-wact="go" class="kgo">Go</button>
-    <button data-wact="flash" title="Open this page in Flash Browser">⚡</button>
     <a class="btn winopen" target="_blank" rel="noopener" title="Open in a normal tab">↗</a>
     <button data-wact="touch" title="Full-size touch mode">👆</button>
+    <button data-wact="min" title="Minimize (iframe suspends)">—</button>
     <button data-wact="small" title="Smaller">−</button><button data-wact="big" title="Bigger">+</button>
     <button data-wact="close" class="kgo" title="Close window">✕</button>
   </div>
-  <div class="wbox winbox"><iframe class="wf" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe><div class="wload"><span class="wspin"></span>Loading…</div><div class="wtip">Blank? Ei site iframe block kore — ⚡ Flash ba ↗ dabun.</div><div class="wsusp" hidden><p>Tab unloaded to save memory</p><button data-wact="resume">Open tab</button></div></div>
+  <div class="wbox winbox"><iframe class="wf" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe><div class="wload"><span class="wspin"></span>Loading…</div><div class="wtip">Blank? Ei site iframe block kore — ↗ dabun (bairer tab-e khulbe).</div><div class="wsusp" hidden><p>Tab unloaded to save memory</p><button data-wact="resume">Open tab</button></div></div>
   <div class="grab"></div>`;
 
 function winOf(el: HTMLElement | null): WinRec | null {
@@ -825,9 +833,17 @@ function runWinAct(b: HTMLElement): void {
     if (f.src) f.src = f.src;
   } else if (act === 'go') {
     winLoad(w, (q(w.o, '.winaddr') as HTMLInputElement).value);
-  } else if (act === 'flash') {
-    winLoad(w, 'browser-app/index.html?url=' + encodeURIComponent(w.url), false);
-    toast('⚡ Flash Browser — Puter fetch diye page khulche');
+  } else if (act === 'min') {
+    // Minimize = collapse the panel body AND suspend the iframe (URL kept).
+    const el = w.o.element;
+    const min = el.classList.toggle('minwin');
+    b.textContent = min ? '▢' : '—';
+    if (min) {
+      suspendWin(w);
+      toast('Window minimized — tab suspended, URL rakha ache');
+    } else {
+      resumeWin(w);
+    }
   } else if (act === 'resume') {
     resumeWin(w);
   } else if (act === 'touch') {
@@ -992,6 +1008,83 @@ const wxP = makePanel(
   `<div class="wx"><div class="wxTop"><b class="wxT">--°</b><span class="wxI">⛅</span></div>
    <div id="wxC" class="wxC">Getting weather…</div><div class="sub wxL"></div><div class="hrs wxH"></div></div>`,
 );
+
+// ---------------------------------------------------------- Notes app
+const NOTES_KEY = 'visionxr-notes';
+const notesP = makePanel(
+  'notes',
+  `<div class="noteWrap"><textarea class="noteText" rows="7" placeholder="Notes likhun… auto-save (ei device-e)" spellcheck="false"></textarea>
+   <div class="row" style="margin-top:8px"><span class="sub noteCount" style="align-self:center">0 words</span><button data-act="noteClear">Clear</button><button data-act="noteDone" class="kgo">Done</button></div></div>`,
+);
+notesP.element.hidden = true;
+{
+  const ta = q(notesP, '.noteText') as HTMLTextAreaElement;
+  const count = q(notesP, '.noteCount') as HTMLElement;
+  try {
+    ta.value = parseNotes(localStorage.getItem(NOTES_KEY));
+  } catch {
+    ta.value = '';
+  }
+  const upd = (): void => {
+    count.textContent = `${noteWordCount(ta.value)} words`;
+  };
+  upd();
+  ta.addEventListener('input', () => {
+    upd();
+    try {
+      localStorage.setItem(NOTES_KEY, serializeNotes(ta.value));
+    } catch {
+      /* storage unavailable */
+    }
+  });
+}
+
+// ------------------------------------------------------ Calculator app
+let calcState: CalcState = calcInitial();
+const calcP = makePanel(
+  'calc',
+  `<div class="calcWrap"><div class="calcDisp">0</div>
+   ${[
+     [['C', 'C'], ['⌫', 'back'], ['÷', '/']],
+     [['7', '7'], ['8', '8'], ['9', '9'], ['×', '*']],
+     [['4', '4'], ['5', '5'], ['6', '6'], ['−', '-']],
+     [['1', '1'], ['2', '2'], ['3', '3'], ['+', '+']],
+     [['0', '0'], ['.', '.'], ['=', '=']],
+   ]
+     .map(
+       (r) =>
+         `<div class="krow">${r.map(([label, k]) => `<button class="key calcKey${k === '=' ? ' kgo' : ''}" data-act="calcKey" data-k="${k}">${label}</button>`).join('')}</div>`,
+     )
+     .join('')}</div>`,
+);
+calcP.element.hidden = true;
+function renderCalc(): void {
+  (q(calcP, '.calcDisp') as HTMLElement).textContent = calcState.display;
+}
+
+// --------------------------------------------------------- Gallery app
+const galP = makePanel(
+  'gal',
+  `<input type="file" class="galInput" accept="image/*" multiple hidden>
+   <div class="row"><button data-act="galPick" class="kgo">🖼 Pick photos</button><span class="sub galCount" style="align-self:center">No photos yet</span></div>
+   <div class="galGrid"></div>`,
+);
+galP.element.hidden = true;
+(q(galP, '.galInput') as HTMLInputElement).addEventListener('change', (ev: Event) => {
+  const input = ev.target as HTMLInputElement;
+  const grid = q(galP, '.galGrid') as HTMLElement;
+  const files = Array.from(input.files ?? []).filter((f) => f.type.startsWith('image/'));
+  for (const f of files.slice(0, 24)) {
+    const img = document.createElement('img');
+    img.src = URL.createObjectURL(f);
+    img.alt = f.name;
+    img.className = 'galImg';
+    grid.prepend(img);
+  }
+  const n = grid.querySelectorAll('img').length;
+  (q(galP, '.galCount') as HTMLElement).textContent = n ? `${n} photo(s) — session only` : 'No photos yet';
+  input.value = '';
+});
 
 function tickClock(): void {
   const d = new Date();
@@ -1762,6 +1855,83 @@ applyPerf(perfProfile);
 const lhInit = document.querySelector('#laptopHost') as HTMLInputElement | null;
 if (lhInit) lhInit.value = laptopHost;
 
+// ------------------------------------------------------- voice commands
+// Platform Web Speech API where available; honestly reported when not.
+let voiceRec: any = null;
+let voiceOn = false;
+function runVoiceCommand(cmd: VoiceCommand): void {
+  if (cmd.type === 'action') {
+    if (cmd.action === 'snap') snapshot();
+    else if (cmd.action === 'menu') toggleMenu();
+    return;
+  }
+  if (cmd.type === 'open') {
+    openWeb(cmd.target);
+    front(web);
+    return;
+  }
+  if (cmd.type === 'search') {
+    openWeb(cmd.query);
+    front(web);
+    return;
+  }
+  // cmd.type === 'app'
+  (acts as any)[cmd.app === 'room' ? 'vrEnv' : cmd.app]?.({ dataset: { e: 'pass' } });
+  const byId: Record<string, PanelObj> = { vid, clock: clockP, wx: wxP, stocks, sp, kb, notes: notesP, calc: calcP, gal: galP };
+  if (cmd.app === 'web') {
+    front(web);
+    flatOn(web);
+  } else if (byId[cmd.app]) {
+    front(byId[cmd.app]);
+  }
+  toast(`🎤 ${cmd.app}`);
+}
+function toggleVoice(): void {
+  const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+  const btn = document.querySelector('#bVoice') as HTMLElement | null;
+  if (!SR) {
+    toast('🎤 Voice commands ei browser-e supported na (Chrome/Android-e paben)');
+    return;
+  }
+  if (voiceOn && voiceRec) {
+    try {
+      voiceRec.stop();
+    } catch {
+      /* already stopped */
+    }
+    return;
+  }
+  voiceRec = new SR();
+  voiceRec.lang = 'en-US';
+  voiceRec.interimResults = false;
+  voiceRec.onresult = (ev: any) => {
+    const text = ev?.results?.[0]?.[0]?.transcript ?? '';
+    const cmd = parseVoiceCommand(text);
+    if (cmd) {
+      toast(`🎤 "${text}"`);
+      runVoiceCommand(cmd);
+    } else {
+      toast(`🎤 "${text}" — bujhte parini`);
+    }
+  };
+  voiceRec.onend = () => {
+    voiceOn = false;
+    if (btn) btn.textContent = '🎤 Voice: Off';
+  };
+  voiceRec.onerror = () => {
+    voiceOn = false;
+    if (btn) btn.textContent = '🎤 Voice: Off';
+  };
+  try {
+    voiceRec.start();
+    voiceOn = true;
+    if (btn) btn.textContent = '🎤 Voice: Listening…';
+    toast('🎤 Listening… bolun: "open youtube", "weather", "screenshot"');
+  } catch {
+    toast('🎤 Voice start holo na — mic permission din');
+  }
+}
+
 const acts: Record<string, (el: HTMLElement) => void> = {
   menu: () => toggleMenu(),
   perf: () => {
@@ -1871,10 +2041,24 @@ const acts: Record<string, (el: HTMLElement) => void> = {
     front(web);
     toast('VisionXR Browser home — shortcut ba address bar theke khulun');
   },
-  flashOpen: () => {
-    openWeb('browser-app/index.html');
-    toast('⚡ Flash Browser (GitHub project) — tabs/history/bookmarks shoho puro browser');
+  voice: () => toggleVoice(),
+  notesHere: () => front(notesP),
+  noteClear: () => {
+    const ta = q(notesP, '.noteText') as HTMLTextAreaElement;
+    ta.value = '';
+    ta.dispatchEvent(new Event('input'));
+    toast('Notes clear hoyeche');
   },
+  noteDone: () => {
+    notesP.element.hidden = true;
+  },
+  calcHere: () => front(calcP),
+  calcKey: (e) => {
+    calcState = calcPress(calcState, e.dataset.k ?? '');
+    renderCalc();
+  },
+  galHere: () => front(galP),
+  galPick: () => (q(galP, '.galInput') as HTMLInputElement).click(),
   wAddrGo: () => {
     const v = (q(web, '.waddr') as HTMLInputElement).value.trim();
     if (!v) return toast('URL ba search likhun');

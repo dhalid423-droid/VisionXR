@@ -1,9 +1,11 @@
 // Performance profiles: one place that decides how hard the app may push
 // the CPU/GPU. Pure (no DOM) so the node tests can exercise it; main.ts
 // applies the chosen profile to DPR, renderer ratios, hand-detection rate
-// and CSS effects.
+// and CSS effects. Ids are stable for stored settings: 'high'/'balanced'/
+// 'saver' keep working; 'max' is the optional High Quality tier, and
+// labels follow the spatial-OS naming (Battery Saver .. High Quality).
 
-export type PerfProfile = 'high' | 'balanced' | 'saver';
+export type PerfProfile = 'max' | 'high' | 'balanced' | 'saver';
 
 export interface PerfSettings {
   /** DPR caps (devicePixelRatio is clamped to these). */
@@ -24,6 +26,17 @@ export interface PerfSettings {
 }
 
 export const PERF_PROFILES: Record<PerfProfile, PerfSettings> = {
+  max: {
+    dprCapPhone: 2,
+    dprCapDesktop: 2,
+    skyRatioPhone: 1,
+    skyRatioDesktop: 1,
+    detWidthPhone: 512,
+    detWidthDesktop: 640,
+    detIntervalMs: 33,
+    fallbackIntervalMs: 50,
+    blurEnabled: true,
+  },
   high: {
     dprCapPhone: 1.5,
     dprCapDesktop: 2,
@@ -59,10 +72,10 @@ export const PERF_PROFILES: Record<PerfProfile, PerfSettings> = {
   },
 };
 
-export const PERF_ORDER: PerfProfile[] = ['high', 'balanced', 'saver'];
+export const PERF_ORDER: PerfProfile[] = ['max', 'high', 'balanced', 'saver'];
 
 export function perfById(id: unknown): PerfProfile {
-  return id === 'high' || id === 'balanced' || id === 'saver' ? id : 'balanced';
+  return id === 'max' || id === 'high' || id === 'balanced' || id === 'saver' ? id : 'balanced';
 }
 
 export function nextPerf(p: PerfProfile): PerfProfile {
@@ -71,7 +84,13 @@ export function nextPerf(p: PerfProfile): PerfProfile {
 }
 
 export function perfLabel(p: PerfProfile): string {
-  return p === 'high' ? 'High' : p === 'saver' ? 'Power saver' : 'Balanced';
+  return p === 'max'
+    ? 'High Quality'
+    : p === 'high'
+      ? 'Performance'
+      : p === 'saver'
+        ? 'Battery Saver'
+        : 'Balanced';
 }
 
 /** Sensible first-run default from device class + CPU core count. */

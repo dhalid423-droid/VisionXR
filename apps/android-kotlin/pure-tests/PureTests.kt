@@ -107,6 +107,9 @@ fun main() {
     check(ratio != null && abs(ratio - 0.91) < 1e-9, "extract pinch ratio")
     check(HostClient.extractGesture(null) == null, "extract null-safe")
     check(HostClient.extractGesture("""{"other":1}""") == null, "extract missing field")
+    check(HostClient.tokenHeaderValue(null) == null, "no token -> no header")
+    check(HostClient.tokenHeaderValue("") == null, "empty token -> no header")
+    check(HostClient.tokenHeaderValue("  s3cret ") == "s3cret", "token trimmed")
 
     if (failures == 0) println("ALL KOTLIN PURE TESTS PASSED")
     if (failures > 0) kotlin.system.exitProcess(1)

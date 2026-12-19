@@ -17,6 +17,7 @@ import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
+import android.webkit.GeolocationPermissions
 import android.webkit.PermissionRequest
 import android.webkit.SslErrorHandler
 import android.webkit.URLUtil
@@ -86,6 +87,8 @@ class BrowserActivity : Activity() {
     private lateinit var errorText: TextView
     private lateinit var starButton: Button
     private lateinit var tabsButton: Button
+    private lateinit var findBar: LinearLayout
+    private lateinit var findInput: EditText
 
     // File chooser uses the classic startActivityForResult/onActivityResult
     // pair (framework Activity has no registerForActivityResult without
@@ -163,12 +166,44 @@ class BrowserActivity : Activity() {
         starButton = navButton("☆") { toggleBookmarkCurrent() }
         tabsButton = navButton("Tabs") { toggleTabStrip() }
         val saved = navButton("Saved") { showSavedMenu() }
+        val find = navButton("Find") { toggleFind() }
         listOf(back, fwd, reload).forEach { toolbar.addView(it) }
         toolbar.addView(addressBar, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         toolbar.addView(starButton)
         toolbar.addView(tabsButton)
         toolbar.addView(saved)
+        toolbar.addView(find)
         root.addView(toolbar)
+
+        // Find-in-page bar (hidden until Find is tapped).
+        findBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(6), dp(4), dp(6), dp(4))
+            setBackgroundColor(Color.argb(235, 18, 20, 30))
+            visibility = View.GONE
+        }
+        findInput = EditText(this).apply {
+            hint = "Find in page"
+            setSingleLine(true)
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.argb(170, 255, 255, 255))
+            imeOptions = EditorInfo.IME_ACTION_GO
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_GO) {
+                    applyFind()
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+        findBar.addView(findInput, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        findBar.addView(navButton("▲") { webView?.findNext(true) })
+        findBar.addView(navButton("▼") { webView?.findNext(false) })
+        findBar.addView(navButton("✕") { toggleFind() })
+        root.addView(findBar)
 
         progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
@@ -229,6 +264,22 @@ class BrowserActivity : Activity() {
             setOnClickListener { onClick() }
         }
 
+    private fun applyFind() {
+        val q = findInput.text.toString()
+        val wv = webView ?: return
+        if (q.isEmpty()) wv.clearMatches() else wv.findAllAsync(q)
+    }
+
+    private fun toggleFind() {
+        if (findBar.visibility == View.VISIBLE) {
+            findBar.visibility = View.GONE
+            webView?.clearMatches()
+        } else {
+            findBar.visibility = View.VISIBLE
+            findInput.requestFocus()
+        }
+    }
+
     // ------------------------------------------------------------ WebView
     private fun createWebView() {
         val wv = WebView(this)
@@ -237,6 +288,11 @@ class BrowserActivity : Activity() {
             domStorageEnabled = true
             cacheMode = WebSettings.LOAD_DEFAULT
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            // Fail-closed defaults: pages get no file/content access and
+            // Safe Browsing stays on (replaces unsafe-resource warnings).
+            allowFileAccess = false
+            allowContentAccess = false
+            safeBrowsingEnabled = true
             mediaPlaybackRequiresUserGesture = false
             // Popups (target=_blank / window.open) are not intercepted:
             // WebView.getWebViewTransport is gone in recent SDKs, so there
@@ -270,17 +326,23 @@ class BrowserActivity : Activity() {
             val scheme = request.url.scheme ?: ""
             if (scheme == "http" || scheme == "https" || scheme == "about") return false
             if (UNSAFE_SCHEMES.any { url.startsWith(it, ignoreCase = true) }) return true
-            // tel:, mailto:, intent:, market: … → let Android resolve it.
-            try {
-                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-            } catch (t: Throwable) {
-                toast("No app can open this link")
+            // Only known-safe external schemes leave the browser; anything
+            // else (intent:, chrome:, unknown) is blocked, not handed off.
+            if (scheme in EXTERNAL_SCHEMES) {
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                } catch (t: Throwable) {
+                    toast("No app can open this link")
+                }
+                return true
             }
+            toast("Blocked link type: $scheme")
             return true
         }
 
         override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
             errorOverlay.visibility = View.GONE
+            view.clearMatches()
             if (!url.isNullOrBlank()) {
                 addressBar.setText(url)
                 addressBar.setSelection(url.length)
@@ -369,11 +431,42 @@ class BrowserActivity : Activity() {
         }
 
         override fun onPermissionRequest(request: PermissionRequest) {
-            // Never auto-grant camera/mic/location to websites: VisionXR's
-            // own camera must stay exclusive, and silent grants are unsafe.
-            // Sites needing capture can be opened externally instead.
-            request.deny()
-            toast("This browser blocks camera/mic/location access for websites")
+            // Explicit approval required: camera/mic are never auto-granted
+            // (VisionXR's own camera stays exclusive, silent grants are
+            // unsafe). The user picks per origin + resource; dismiss = deny.
+            // The OS-level runtime permission still applies on top of this.
+            val resources = request.resources ?: emptyArray()
+            val kinds = resources.mapNotNull {
+                when (it) {
+                    PermissionRequest.RESOURCE_VIDEO_CAPTURE -> "camera"
+                    PermissionRequest.RESOURCE_AUDIO_CAPTURE -> "microphone"
+                    else -> null
+                }
+            }
+            if (kinds.isEmpty()) {
+                request.deny()
+                return
+            }
+            AlertDialog.Builder(this@BrowserActivity)
+                .setTitle("Allow ${kinds.joinToString(" + ")}?")
+                .setMessage("${request.origin} wants to use your ${kinds.joinToString(" and ")}.")
+                .setPositiveButton("Allow") { _, _ -> request.grant(resources) }
+                .setNegativeButton("Deny") { _, _ -> request.deny() }
+                .setOnCancelListener { request.deny() }
+                .show()
+        }
+
+        override fun onGeolocationPermissionsShowPrompt(
+            origin: String?,
+            callback: GeolocationPermissions.Callback?,
+        ) {
+            AlertDialog.Builder(this@BrowserActivity)
+                .setTitle("Allow location?")
+                .setMessage("$origin wants to know your approximate location.")
+                .setPositiveButton("Allow") { _, _ -> callback?.invoke(origin, true, false) }
+                .setNegativeButton("Deny") {_, _ -> callback?.invoke(origin, false, false) }
+                .setOnCancelListener { callback?.invoke(origin, false, false) }
+                .show()
         }
 
         override fun onShowFileChooser(
@@ -717,6 +810,7 @@ class BrowserActivity : Activity() {
     private companion object {
         const val HOME_URL = "https://www.google.com"
         const val REQUEST_FILE_CHOOSER = 0xB10
-        val UNSAFE_SCHEMES = listOf("javascript:", "data:", "vbscript:", "file:", "blob:")
+        val UNSAFE_SCHEMES = listOf("javascript:", "data:", "vbscript:", "file:", "blob:", "content:")
+        val EXTERNAL_SCHEMES = setOf("tel", "mailto", "sms", "geo", "market")
     }
 }

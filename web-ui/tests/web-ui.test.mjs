@@ -44,6 +44,9 @@ import {
   effectiveDpr,
 } from '../dist/perf.js';
 import { cameraAttempts, isFatalCameraError, otherFacing, facingLabel } from '../dist/camera.js';
+import { calcInitial, calcPress, parseNotes, serializeNotes, noteWordCount } from '../dist/apps.js';
+import { parseVoiceCommand } from '../dist/voice.js';
+import { perfLabel } from '../dist/perf.js';
 import { smoothLandmarks, mouseLookAngles } from '../dist/gestures.js';
 import {
   SEARCH_ENGINES,
@@ -278,7 +281,8 @@ test('360° ring: all fixed panels placed once around the user', () => {
 });
 
 test('360° environment catalog: default Aurora, real room = camera pass', () => {
-  assert.equal(VR_ENVS.length, 5);
+  assert.equal(VR_ENVS.length, 6);
+  assert.ok(VR_ENVS.some((e) => e.id === 'nature'));
   assert.equal(vrEnvById(null).id, 'aurora');
   assert.equal(vrEnvById('nope').id, 'aurora');
   assert.equal(vrEnvById('pass').id, 'pass');
@@ -459,9 +463,11 @@ test('perf profiles: ids, cycling, defaults, DPRclamp', () => {
   assert.equal(perfById('junk'), 'balanced');
   assert.equal(perfById(null), 'balanced');
   assert.equal(perfById(undefined), 'balanced');
+  assert.equal(perfById('max'), 'max');
+  assert.equal(nextPerf('max'), 'high');
   assert.equal(nextPerf('high'), 'balanced');
   assert.equal(nextPerf('balanced'), 'saver');
-  assert.equal(nextPerf('saver'), 'high');
+  assert.equal(nextPerf('saver'), 'max');
   assert.equal(defaultPerfForDevice(true, 8), 'balanced');
   assert.equal(defaultPerfForDevice(false, 16), 'high');
   assert.equal(defaultPerfForDevice(false, 2), 'saver');
@@ -475,6 +481,47 @@ test('perf profiles: ids, cycling, defaults, DPRclamp', () => {
   assert.ok(PERF_PROFILES.saver.detWidthPhone < PERF_PROFILES.balanced.detWidthPhone);
   assert.ok(PERF_PROFILES.saver.detIntervalMs > PERF_PROFILES.high.detIntervalMs);
   assert.equal(PERF_PROFILES.saver.blurEnabled, false);
+  assert.equal(perfLabel('max'), 'High Quality');
+  assert.equal(perfLabel('saver'), 'Battery Saver');
+  assert.ok(PERF_PROFILES.max.detWidthPhone > PERF_PROFILES.high.detWidthPhone);
+  assert.ok(PERF_PROFILES.max.detIntervalMs < PERF_PROFILES.high.detIntervalMs);
+});
+
+test('calculator: immediate execution, chaining, error lockout', () => {
+  const seq = (keys) => keys.reduce((s, k) => calcPress(s, k), calcInitial());
+  assert.equal(seq(['2', '+', '3', '=']).display, '5');
+  assert.equal(seq(['2', '+', '3', '+', '4', '=']).display, '9');
+  assert.equal(seq(['1', '0', '/', '4', '=']).display, '2.5');
+  assert.equal(seq(['5', '+', '-', '3', '=']).display, '2'); // operator replaced
+  assert.equal(seq(['1', '/', '0', '=']).display, 'Error');
+  assert.equal(seq(['1', '/', '0', '=', '5']).display, 'Error'); // locked until C
+  assert.equal(seq(['1', '/', '0', '=', 'C', '7']).display, '7');
+  assert.equal(seq(['1', '.', '5', '+', '2', '.', '2', '5', '=']).display, '3.75');
+  assert.equal(seq(['1', '2', 'back']).display, '1');
+  assert.equal(seq(['0', '0', '7']).display, '7');
+  assert.equal(seq(['.']).display, '0.');
+  assert.equal(seq(['1', '.', '.', '5']).display, '1.5'); // second dot ignored
+});
+
+test('notes: parse/serialize round-trip, caps, word count', () => {
+  assert.equal(parseNotes(serializeNotes('hello spatial world')), 'hello spatial world');
+  assert.equal(parseNotes('garbage'), '');
+  assert.equal(parseNotes(null), '');
+  assert.equal(parseNotes(JSON.stringify({ text: 5 })), '');
+  assert.equal(noteWordCount(''), 0);
+  assert.equal(noteWordCount('  one  two three '), 3);
+  assert.equal(serializeNotes('x'.repeat(200_000)).length <= 100_100, true);
+});
+
+test('voice parser: apps, open/search prefixes, actions, unknown', () => {
+  assert.deepEqual(parseVoiceCommand('open youtube'), { type: 'open', target: 'youtube' });
+  assert.deepEqual(parseVoiceCommand('search vision pro price'), { type: 'search', query: 'vision pro price' });
+  assert.deepEqual(parseVoiceCommand('show me the weather'), { type: 'app', app: 'wx' });
+  assert.deepEqual(parseVoiceCommand('calculator please'), { type: 'app', app: 'calc' });
+  assert.deepEqual(parseVoiceCommand('take a screenshot'), { type: 'action', action: 'snap' });
+  assert.deepEqual(parseVoiceCommand('open the menu'), { type: 'action', action: 'menu' });
+  assert.equal(parseVoiceCommand(''), null);
+  assert.equal(parseVoiceCommand('blargh unknown words'), null);
 });
 
 test('browser-core: search engines + settings clamps and round-trip', () => {

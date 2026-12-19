@@ -240,6 +240,16 @@ body.perf-saver #launcher, body.perf-saver #menu, body.perf-saver #flatBar {
 /* Dock button labels: appear on hover/focus above the dock (no layout shift). */
 .dockLbl{position:absolute;left:50%;bottom:calc(100% + 10px);transform:translate(-50%,5px);opacity:0;pointer-events:none;font-size:12.5px;font-weight:700;white-space:nowrap;color:var(--ink);background:rgba(10,13,22,.9);border:1px solid rgba(255,255,255,.18);border-radius:999px;padding:4px 11px;transition:opacity .16s var(--spring),transform .16s var(--spring)}
 .hudb:hover .dockLbl,.hudb:focus-visible .dockLbl{opacity:1;transform:translate(-50%,0)}
+/* Minimized floating window: body hidden, iframe suspended by JS. */
+.winpanel.minwin .wbox{display:none}
+.winpanel.minwin .waddr{opacity:.55;width:120px}
+/* Notes / Calculator / Gallery apps */
+.noteText{width:100%;font:16px/1.5 inherit;color:var(--ink);background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.16);border-radius:14px;padding:12px 14px;resize:vertical}
+.noteText:focus{border-color:var(--acc);outline:none}
+.calcDisp{min-height:64px;display:flex;align-items:flex-end;justify-content:flex-end;font-size:38px;font-weight:800;padding:10px 14px;margin-bottom:10px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.1);border-radius:14px;overflow:hidden}
+.calcWrap .key{min-width:64px}
+.galGrid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px;max-height:420px;overflow:auto}
+.galImg{width:100%;aspect-ratio:1;object-fit:cover;border-radius:12px;border:1px solid rgba(255,255,255,.15)}
 /* Respect reduced-motion: kill decorative animation/transition (the
    loading spinner keeps a slow spin so progress stays readable). */
 @media (prefers-reduced-motion: reduce) {
@@ -286,7 +296,9 @@ body.perf-saver #launcher, body.perf-saver #menu, body.perf-saver #flatBar {
     <div class="chips">
       <button data-act="openChip" data-mode="panel" data-p="vid">🎬 YouTube</button>
       <button data-act="openChip" data-mode="panel" data-p="web">🌐 Browser</button>
-      <button data-act="openChip" data-mode="win" data-u="browser-app/index.html?url=https%3A%2F%2Fen.m.wikipedia.org%2Fwiki%2FMain_Page">⚡ Flash Browser</button>
+      <button data-act="notesHere">📝 Notes</button>
+      <button data-act="calcHere">🧮 Calculator</button>
+      <button data-act="galHere">🖼 Gallery</button>
       <button data-act="openChip" data-mode="win" data-u="https://en.m.wikipedia.org/wiki/Main_Page">📚 Wikipedia</button>
       <button data-act="openChip" data-mode="win" data-u="https://maps.google.com/maps?q=Coimbatore&output=embed">🗺 Maps</button>
       <button data-act="openChip" data-mode="panel" data-p="wx">☀ Weather</button>
@@ -301,7 +313,7 @@ body.perf-saver #launcher, body.perf-saver #menu, body.perf-saver #flatBar {
     <h3>Play</h3>
     <div class="row"><button data-act="openSheet">＋ Open anything</button><button data-act="draw">✎ Air draw</button><button data-act="game">🎈 Pop game</button><button data-act="obj">🧊 Add 3D object</button><button data-act="stHere">📈 Stocks</button></div>
     <h3>360° World — sob kichu charidike</h3>
-    <div class="row"><button data-act="vrEnv" data-e="pass">🏠 My room</button><button data-act="vrEnv" data-e="aurora">🌌 Aurora</button><button data-act="vrEnv" data-e="sunset">🌅 Sunset</button><button data-act="vrEnv" data-e="space">🚀 Deep space</button><button data-act="vrEnv" data-e="studio">🏛 Studio</button></div>
+    <div class="row"><button data-act="vrEnv" data-e="pass">🏠 My room</button><button data-act="vrEnv" data-e="aurora">🌌 Aurora</button><button data-act="vrEnv" data-e="sunset">🌅 Sunset</button><button data-act="vrEnv" data-e="space">🚀 Deep space</button><button data-act="vrEnv" data-e="studio">🏛 Studio</button><button data-act="vrEnv" data-e="nature">🌿 Nature</button></div>
     <h3>PS5 cast (laptop page: cast.html)</h3>
     <div class="row"><input id="castCode" placeholder="4-digit code from laptop" inputmode="numeric" maxlength="4" autocomplete="off"><button data-act="castGo">🎮 Connect</button></div>
     <h3>Browser</h3>
@@ -311,7 +323,7 @@ body.perf-saver #launcher, body.perf-saver #menu, body.perf-saver #flatBar {
       <select id="bMaxWins" class="selctl" aria-label="Active browser tabs"><option value="1">🌐 1 active tab</option><option value="2">🌐 2 active tabs</option><option value="3">🌐 3 active tabs</option></select>
     </div>
     <h3>Control Center</h3>
-    <div class="row"><button data-act="flipCam">🔄 Switch camera</button><button data-act="torch">🔦 Torch</button><button data-act="recenter">◎ Bring all here</button><button data-act="wx" id="bWx">🌦 Hide weather</button><button data-act="clearObj">🧊 Remove 3D</button><button data-act="skel">🖐 Hide hands</button><button data-act="swapLR">⇄ Swap left/right</button><button data-act="mirror" id="bMirror">🪞 Mirror: On</button><button data-act="motion" id="bMotion">🧭 Motion: Auto</button><button data-act="resetLayout">↺ Reset layout</button><button data-act="beep">🔊 Sound test</button><button data-act="handsToggle" id="bHands">🖐 Hands: On</button><button data-act="camOff">📷 Camera off</button></div>
+    <div class="row"><button data-act="flipCam">🔄 Switch camera</button><button data-act="torch">🔦 Torch</button><button data-act="recenter">◎ Bring all here</button><button data-act="wx" id="bWx">🌦 Hide weather</button><button data-act="clearObj">🧊 Remove 3D</button><button data-act="skel">🖐 Hide hands</button><button data-act="swapLR">⇄ Swap left/right</button><button data-act="mirror" id="bMirror">🪞 Mirror: On</button><button data-act="motion" id="bMotion">🧭 Motion: Auto</button><button data-act="resetLayout">↺ Reset layout</button><button data-act="beep">🔊 Sound test</button><button data-act="handsToggle" id="bHands">🖐 Hands: On</button><button data-act="camOff">📷 Camera off</button><button data-act="voice" id="bVoice">🎤 Voice: Off</button></div>
     <h3>Performance</h3>
     <div class="row"><button data-act="perf" id="bPerf">⚡ Performance: Balanced</button></div>
     <h3>Laptop host (service shortcuts)</h3>
