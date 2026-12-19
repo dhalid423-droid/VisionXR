@@ -175,7 +175,10 @@ app bug. Two ways for anyone to test with a working camera:
 Two browser surfaces, each honest about its engine:
 
 - **Android app — primary browser: Mozilla GeckoView** (`apps/android-kotlin/.../browser/gecko/`,
-  pinned `org.mozilla.geckoview:geckoview:162.0.20261214154921`, MPL-2.0):
+  pinned `org.mozilla.geckoview:geckoview:145.0.20251124145406`, MPL-2.0;
+  newest line compatible with the project's Kotlin 2.2.10 toolchain —
+  GeckoView 150+ requires kotlin-stdlib 2.3/2.4 and fails to compile
+  here, so 145 is the latest *appropriate* stable for this build):
   a real Firefox-engine `GeckoView` in a dedicated immersive activity
   (launched from the 🌐 Browser button in `MainActivity`; the older
   Android System WebView activity remains as an automatic fallback if

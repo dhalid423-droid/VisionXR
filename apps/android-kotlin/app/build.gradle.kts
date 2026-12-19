@@ -63,8 +63,11 @@ dependencies {
     // ARCore (pose provider). Optional at runtime — see manifest meta-data.
     implementation("com.google.ar:core:1.42.0")
     // Mozilla GeckoView (primary browser engine, MPL-2.0): pinned release
-    // channel build from maven.mozilla.org. Version recorded in README.
-    implementation("org.mozilla.geckoview:geckoview:162.0.20261214154921")
+    // channel build from maven.mozilla.org. 145.x is the newest line whose
+    // kotlin-stdlib (2.2.20) stays compatible with this project's Kotlin
+    // 2.2.10 compiler — 150+ pulls stdlib 2.3/2.4 and fails compilation
+    // ("compiled with an incompatible version of Kotlin"). See README.
+    implementation("org.mozilla.geckoview:geckoview:145.0.20251124145406")
     // MediaPipe Tasks Vision hand landmarker (same 0.10.14 generation as web).
     implementation("com.google.mediapipe:tasks-vision:0.10.14")
     // Deliberately no AndroidX/CameraX: camera is framework Camera2.
