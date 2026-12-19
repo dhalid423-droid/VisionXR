@@ -34,13 +34,20 @@
             </intent-filter>
         </activity>
 
-        <!-- Native WebView browser: immersive activity over the spatial
-             shell (WebView cannot be composited into the camera view
-             without per-frame pixel copying). Not exported: only this app. -->
+        <!-- Native WebView browser (fallback if GeckoView cannot start):
+             immersive activity over the spatial shell. Not exported. -->
         <activity
             android:name=".browser.BrowserActivity"
             android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden" />
+
+        <!-- Primary browser: Mozilla GeckoView immersive activity over
+             the spatial shell (GeckoView is an Android View; it is NOT
+             composited into the camera/Three.js view). Not exported. -->
+        <activity
+            android:name=".browser.gecko.GeckoBrowserActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden|uiMode" />
 
         <!-- ARCore is optional: sensor pose is the fallback everywhere. -->
         <meta-data

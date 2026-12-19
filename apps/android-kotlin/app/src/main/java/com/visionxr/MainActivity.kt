@@ -20,6 +20,7 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.TextView
 import com.visionxr.browser.BrowserActivity
+import com.visionxr.browser.gecko.GeckoBrowserActivity
 import com.visionxr.camera.CameraController
 import com.visionxr.cv.CvNative
 import com.visionxr.gesture.GestureMath
@@ -76,11 +77,12 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             addView(statusView, FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
-            // Native WebView browser (immersive activity over the spatial shell).
+            // Native GeckoView browser (primary; falls back to the WebView
+            // browser inside GeckoBrowserActivity if Gecko cannot start).
             val browserBtn = Button(this@MainActivity).apply {
                 text = "🌐 Browser"
                 setOnClickListener {
-                    startActivity(Intent(this@MainActivity, BrowserActivity::class.java))
+                    startActivity(Intent(this@MainActivity, GeckoBrowserActivity::class.java))
                 }
             }
             addView(browserBtn, FrameLayout.LayoutParams(

@@ -79,6 +79,8 @@ import {
   type CalcState,
 } from './apps.js';
 import { parseVoiceCommand, type VoiceCommand } from './voice.js';
+import { DEFAULT_BROWSER_URL } from './browser.js';
+import { openNativeBrowser } from './native-bridge.js';
 import {
   PERF_PROFILES,
   perfById,
@@ -2042,6 +2044,15 @@ const acts: Record<string, (el: HTMLElement) => void> = {
     toast('VisionXR Browser home — shortcut ba address bar theke khulun');
   },
   voice: () => toggleVoice(),
+  nativeBrowser: () => {
+    const target = document.querySelector<HTMLInputElement>('#wurl')?.value.trim() || DEFAULT_BROWSER_URL;
+    if (openNativeBrowser(target)) {
+      toast('🦎 GeckoView native browser khulche…');
+    } else {
+      toast('🦎 Asli GeckoView browser Android app-e ache (🌐 Browser button) — web build-e ↗ external / ei panel use korun');
+      openWeb(target);
+    }
+  },
   notesHere: () => front(notesP),
   noteClear: () => {
     const ta = q(notesP, '.noteText') as HTMLTextAreaElement;

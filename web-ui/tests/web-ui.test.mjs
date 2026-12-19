@@ -46,6 +46,7 @@ import {
 import { cameraAttempts, isFatalCameraError, otherFacing, facingLabel } from '../dist/camera.js';
 import { calcInitial, calcPress, parseNotes, serializeNotes, noteWordCount } from '../dist/apps.js';
 import { parseVoiceCommand } from '../dist/voice.js';
+import { parseNativeBrowserState, getNativeBridge, openNativeBrowser } from '../dist/native-bridge.js';
 import { perfLabel } from '../dist/perf.js';
 import { smoothLandmarks, mouseLookAngles } from '../dist/gestures.js';
 import {
@@ -522,6 +523,24 @@ test('voice parser: apps, open/search prefixes, actions, unknown', () => {
   assert.deepEqual(parseVoiceCommand('open the menu'), { type: 'action', action: 'menu' });
   assert.equal(parseVoiceCommand(''), null);
   assert.equal(parseVoiceCommand('blargh unknown words'), null);
+});
+
+test('native bridge: state validation + absent bridge is honest', () => {
+  assert.deepEqual(
+    parseNativeBrowserState({ url: 'https://example.com/', title: 'Ex', loading: true, canGoBack: true }),
+    { url: 'https://example.com/', title: 'Ex', loading: true, canGoBack: true, canGoForward: false },
+  );
+  assert.equal(parseNativeBrowserState({ url: 'javascript:alert(1)' }), null);
+  assert.equal(parseNativeBrowserState({ url: 'file:///etc/passwd' }), null);
+  assert.equal(parseNativeBrowserState({ url: 42 }), null);
+  assert.equal(parseNativeBrowserState(null), null);
+  assert.equal(getNativeBridge({}), null);
+  assert.equal(openNativeBrowser('https://example.com/', {}), false);
+  let opened = '';
+  const fake = { VisionXRNative: { version: 1, openBrowser: (u) => { opened = u; } } };
+  assert.equal(openNativeBrowser('https://example.com/a', fake), true);
+  assert.equal(opened, 'https://example.com/a');
+  assert.equal(getNativeBridge({ VisionXRNative: { version: 0, openBrowser: () => {} } }), null);
 });
 
 test('browser-core: search engines + settings clamps and round-trip', () => {

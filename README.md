@@ -174,9 +174,42 @@ app bug. Two ways for anyone to test with a working camera:
 
 Two browser surfaces, each honest about its engine:
 
-- **Android app — native WebView browser** (`apps/android-kotlin/.../browser/`):
-  a real Chromium-backed `WebView` in a dedicated immersive activity
-  (launched from the 🌐 Browser button in `MainActivity`). Tabs keep
+- **Android app — primary browser: Mozilla GeckoView** (`apps/android-kotlin/.../browser/gecko/`,
+  pinned `org.mozilla.geckoview:geckoview:162.0.20261214154921`, MPL-2.0):
+  a real Firefox-engine `GeckoView` in a dedicated immersive activity
+  (launched from the 🌐 Browser button in `MainActivity`; the older
+  Android System WebView activity remains as an automatic fallback if
+  Gecko cannot initialise). One GeckoRuntime per process
+  (`GeckoRuntimeManager`), one GeckoSession per tab
+  (`BrowserTabManager`: active/background/discarded with saved
+  GeckoSessionState restore), popups become real child tabs
+  (`onNewSession`), downloads stream via `onExternalResponse` to the
+  public Downloads folder (`BrowserDownloadManager`), file uploads via
+  SAF prompts, find-in-page via `SessionFinder`, desktop-site mode via
+  session settings, private tabs via Gecko private sessions (never
+  persisted/recorded), and WebExtensions install/enable/disable/remove
+  via `ExtensionManager` (Mozilla-signed .xpi only — GeckoView rejects
+  unsigned packages). Tabs keep metadata in `BrowserStore` (shared with
+  the WebView fallback); exactly one GeckoView is attached at a time.
+  Site camera/mic/location/notification requests require explicit
+  prompt dialogs (`BrowserPermissionManager`; OS runtime permission
+  still applies), SSL errors fail closed (GeckoView error pages — no
+  bypass is offered), tracking protection is on, and no JavaScript
+  bridge is exposed to web content. A compact floating-window mode
+  shrinks the browser into a draggable card over the spatial shell;
+  the GeckoView itself is a native Android View and is deliberately
+  NOT composited into the camera/Three.js view (no screenshot/bitmap
+  substitution). Limitations: popup windows open as tabs (not separate
+  OS windows), reader mode has no GeckoView API (not offered), DRM
+  playback depends on device/Gecko Widevine support and is not claimed
+  for Netflix/Prime until device-tested, extension permission prompts
+  use GeckoView's default handling (no custom prompt UI yet), and
+  on-device runtime behaviour is compile-verified by CI only — CI
+  uploads an installable debug APK (`visionxr-debug-apk` artifact) on
+  every push for exactly that test.
+- **Android app — WebView fallback browser** (`.../browser/BrowserActivity.kt`):
+  a real Chromium-backed `WebView` in a dedicated immersive activity,
+  used only when GeckoView fails to initialise. Tabs keep
   metadata + in-memory saved-state; exactly one WebView is alive and
   inactive tabs restore lazily. Persistent cookies/storage (WebView
   profile), history/bookmarks/downloads in `BrowserStore`, SAF file

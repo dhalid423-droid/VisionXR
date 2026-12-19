@@ -62,6 +62,9 @@ kotlin {
 dependencies {
     // ARCore (pose provider). Optional at runtime — see manifest meta-data.
     implementation("com.google.ar:core:1.42.0")
+    // Mozilla GeckoView (primary browser engine, MPL-2.0): pinned release
+    // channel build from maven.mozilla.org. Version recorded in README.
+    implementation("org.mozilla.geckoview:geckoview:162.0.20261214154921")
     // MediaPipe Tasks Vision hand landmarker (same 0.10.14 generation as web).
     implementation("com.google.mediapipe:tasks-vision:0.10.14")
     // Deliberately no AndroidX/CameraX: camera is framework Camera2.
