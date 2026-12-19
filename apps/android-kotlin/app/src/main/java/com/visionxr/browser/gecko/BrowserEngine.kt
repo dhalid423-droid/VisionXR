@@ -3,6 +3,7 @@ package com.visionxr.browser.gecko
 import android.net.Uri
 import android.view.ViewGroup
 import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoView
 
 /**
  * Engine boundary between the browser UI (GeckoBrowserActivity) and the

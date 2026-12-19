@@ -8,6 +8,7 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import com.visionxr.browser.BrowserStore
 import org.json.JSONObject
+import org.mozilla.geckoview.GeckoSession
 
 /**
  * Hosts GeckoView as live native overlays inside the TS spatial UI.
@@ -43,7 +44,6 @@ class SpatialBrowserHost(
         val profileManager = BrowserProfileManager()
         val downloadManager = BrowserDownloadManager(activity, store)
         engine = GeckoBrowserEngine(activity, runtime, tabManager, profileManager, permissionManager, downloadManager)
-        engine.listener = HostListener
         tabManager.restore()
     }
 
@@ -394,6 +394,12 @@ class SpatialBrowserHost(
                 engine.cancelFilePrompt()
             }
         }
+    }
+
+    // Second init block: runs after HostListener property is initialized
+    // (property initializers and init blocks run in textual order).
+    init {
+        engine.listener = HostListener
     }
 
     companion object {
