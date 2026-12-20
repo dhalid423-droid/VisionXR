@@ -19,6 +19,8 @@ each point `[x, y, z]` in normalised image coordinates.
 | POST | `/api/cast/signal` | Store latest cast signalling blob (valid JSON object required) |
 | DELETE | `/api/cast/signal` | Clear stored cast signalling blob |
 | GET | `/api/cast/signal` | Latest blob verbatim, or `{"signal":null}` |
+| GET | `/api/browser/status` | `{"ok":true,"available":bool,"loopback":bool,"engines":[...]}` |
+| POST | `/api/browser/open` | **Loopback-only** (`403` from LAN/tunnel): `{"url":"https://...","engine":"wry"\|"servo"}` spawns local `visionxr-browser` or `servo` |
 | GET | `/*` | Static files from the web root (`web-ui/dist`). `..`, `\`, `:`, null bytes → 404 |
 
 Gesture strings (identical in C++, Rust, Kotlin, TypeScript):

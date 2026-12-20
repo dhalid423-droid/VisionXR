@@ -37,7 +37,8 @@ Status tags used strictly: **IMPLEMENTED** · **BUILD VERIFIED** · **AUTOMATED 
 
 | Component | Status | Evidence / Notes |
 |---|---|---|
-| Rust host (`services/host-rust`) | AUTOMATED TEST VERIFIED + BUILD VERIFIED | `cargo fmt --check`, `cargo clippy -- -D warnings`, 11 unit tests, `cargo build --release` passed |
+| Rust host (`services/host-rust`) | AUTOMATED TEST VERIFIED + BUILD VERIFIED | `cargo fmt --check`, `cargo clippy -- -D warnings`, 12 unit tests, `cargo build --release` passed (includes loopback-only `/api/browser/*` endpoints) |
+| Rust desktop browser (`apps/browser-rust`, `wry` 0.58 + `tao` 0.38) | IMPLEMENTED (build verified locally on Windows) | Open-source dual-WebView shell using system WebView2 (Chromium) with zero IPC on content pages, strict `http`/`https` filtering, HTTPS badge, DevTools, and optional `servo.exe` handoff |
 | C++ CV core (`native/cv-cpp`) | AUTOMATED TEST VERIFIED + BUILD VERIFIED | MSVC 19.44 CMake Release build + `ctest` passed (including overflow/NaN/bounds guards) |
 | TypeScript spatial UI (`web-ui`) | AUTOMATED TEST VERIFIED + BUILD VERIFIED | `tsc`, 43 `node --test` unit tests, `npm run build` passed; start screen visually inspected via headless Chrome |
 | Kotlin pure logic (`BrowserPureUtils`, `SpatialWindowRegistry`, `GestureMath`, `PoseMath`, `HostClient`) | AUTOMATED TEST VERIFIED | Compiled & passed under Kotlin 2.2.10 (`ALL KOTLIN PURE TESTS PASSED`), including window IDs 0/1/5/20 + unique popups |
@@ -287,9 +288,21 @@ Two browser surfaces, each honest about its engine:
   (Wikipedia/DuckDuckGo/Google/Bing) live in the pure, unit-tested
   `browser-core.ts` module and persist across sessions.
 
-Windows desktop has no native WebView2 shell (VisionXR's Windows side is
-the Rust host + browser UI); adding one would mean a new desktop app —
-deliberately not done.
+### Open-source Rust desktop browser (`apps/browser-rust/`)
+
+Uses `wry` `0.58` + `tao` `0.38` (Apache-2.0/MIT) backed by Windows' Microsoft Edge WebView2 Runtime (Chromium) — full modern browsing (Google, YouTube, GitHub, WebGL, WebRTC, logins) with zero iframe restrictions, zero `X-Frame-Options` bypasses, and zero IPC bridge exposed to web content. Optionally hands off URLs to the pure-Rust [Servo](https://github.com/servo/servo/releases) engine (`servo.exe` in `PATH` or `apps/browser-rust/servo/`).
+
+```powershell
+cmd /c 'call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" >nul 2>&1 && cargo build --release --manifest-path apps/browser-rust/Cargo.toml'
+apps\browser-rust\target\release\visionxr-browser.exe --check
+apps\browser-rust\target\release\visionxr-browser.exe --url https://www.google.com/
+# optional Servo handoff (when servo.exe is installed):
+apps\browser-rust\target\release\visionxr-browser.exe --engine servo --url https://servo.org/
+```
+
+When `visionxr-host` runs locally on the laptop, the web UI's **Rust** button (on both the main Browser panel and floating windows) calls the loopback-only `POST /api/browser/open` endpoint (`403` for non-loopback LAN/tunnel clients). In standalone iframe mode, default search stays on **Wikipedia** (embed-friendly; Bing also embeds) because Google and DuckDuckGo block iframes via `X-Frame-Options`.
+
+Windows desktop has no native WebView2 shell (VisionXR's Windows side was originally only the Rust host + browser UI) — `apps/browser-rust/` now provides that optional standalone Rust browser without adding dependencies to `services/host-rust`.
 
 ### Kotlin Android (`apps/android-kotlin/`)
 

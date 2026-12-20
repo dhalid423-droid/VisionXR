@@ -62,6 +62,7 @@ import {
   toggleBookmark,
   isBookmarked,
   suggestAddresses,
+  isIframeBlockedEngine,
 } from '../dist/browser-core.js';
 import {
   VR_ENVS,
@@ -568,8 +569,12 @@ test('native bridge v2: state validation, rect sanitize, request correlation', a
 
 test('browser-core: search engines + settings clamps and round-trip', () => {
   assert.equal(engineById('google').template.includes('google.com/search'), true);
-  assert.equal(engineById('junk').id, 'google'); // unknown -> default (Google)
-  assert.equal(engineById(null).id, 'google');
+  assert.equal(engineById('junk').id, 'wikipedia'); // iframe-safe default
+  assert.equal(engineById(null).id, 'wikipedia');
+  assert.equal(isIframeBlockedEngine('google'), true);
+  assert.equal(isIframeBlockedEngine('duckduckgo'), true);
+  assert.equal(isIframeBlockedEngine('wikipedia'), false);
+  assert.equal(isIframeBlockedEngine('bing'), false);
   assert.ok(SEARCH_ENGINES.some((e) => e.id === 'duckduckgo'));
   // Address-bar input uses chosen engine only for plain searches.
   const ddg = parseBrowserSettings(JSON.stringify({ engineId: 'duckduckgo', maxActiveWins: 3 }));
@@ -582,7 +587,7 @@ test('browser-core: search engines + settings clamps and round-trip', () => {
   assert.equal(clampMaxActiveWins(2.6), 3);
   assert.equal(clampMaxActiveWins('x'), 2);
   const dflt = parseBrowserSettings(null);
-  assert.equal(dflt.engineId, 'google');
+  assert.equal(dflt.engineId, 'wikipedia');
   assert.equal(dflt.maxActiveWins, 2);
   assert.equal(parseBrowserSettings('not json').maxActiveWins, 2);
   const rt = parseBrowserSettings(serializeBrowserSettings({ engineId: 'bing', maxActiveWins: 1 }));

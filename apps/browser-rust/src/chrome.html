@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  :root {
+    --bg: rgba(24, 26, 32, 0.96);
+    --surface: rgba(255, 255, 255, 0.08);
+    --surface-hover: rgba(255, 255, 255, 0.14);
+    --field: rgba(0, 0, 0, 0.34);
+    --line: rgba(255, 255, 255, 0.13);
+    --ink: #f5f6f8;
+    --muted: rgba(215, 221, 232, 0.68);
+    --accent: #0a84ff;
+    --ok: #30d158;
+    --warn: #ff9f0a;
+  }
+  * { box-sizing: border-box; user-select: none; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--ink);
+    font: 13.5px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  }
+  .bar {
+    height: 100%;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 10px;
+    border-bottom: 1px solid var(--line);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  }
+  button {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border-radius: 10px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--ink);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background 140ms ease, border-color 140ms ease, transform 120ms ease;
+    flex: none;
+  }
+  button:hover { background: var(--surface-hover); border-color: var(--line); }
+  button:active { transform: scale(0.92); }
+  button svg { width: 16px; height: 16px; }
+  .brand {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+    padding: 0 6px 0 2px;
+    white-space: nowrap;
+  }
+  .brand span { color: var(--accent); }
+  .addrWrap {
+    flex: 1;
+    min-width: 0;
+    height: 34px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 10px;
+    border-radius: 999px;
+    background: var(--field);
+    border: 1px solid var(--line);
+    transition: border-color 150ms ease;
+  }
+  .addrWrap:focus-within { border-color: var(--accent); }
+  .badge {
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    padding: 2px 7px;
+    border-radius: 999px;
+    color: var(--muted);
+    background: var(--surface);
+    white-space: nowrap;
+    flex: none;
+  }
+  .badge.ok { color: var(--ok); background: rgba(48, 209, 88, 0.14); }
+  .badge.warn { color: var(--warn); background: rgba(255, 159, 10, 0.14); }
+  #addr {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    color: var(--ink);
+    font: 13.5px inherit;
+    user-select: text;
+  }
+  #addr::placeholder { color: var(--muted); }
+  .pillBtn {
+    width: auto;
+    padding: 0 10px;
+    font-size: 11.5px;
+    font-weight: 600;
+    border-radius: 999px;
+    background: var(--surface);
+    border-color: var(--line);
+  }
+  .pillBtn[hidden] { display: none; }
+</style>
+</head>
+<body>
+<div class="bar">
+  <span class="brand">Vision<span>XR</span></span>
+  <button id="back" title="Back (Alt+Left)" aria-label="Back">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+  </button>
+  <button id="fwd" title="Forward (Alt+Right)" aria-label="Forward">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+  </button>
+  <button id="reload" title="Reload (Ctrl+R)" aria-label="Reload">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><polyline points="21 3 21 8 16 8"/></svg>
+  </button>
+  <button id="home" title="Home" aria-label="Home">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6.5h-5V21H4a1 1 0 0 1-1-1z"/></svg>
+  </button>
+  <div class="addrWrap">
+    <span id="sec" class="badge">HTTPS</span>
+    <input id="addr" placeholder="Search Google or enter URL" spellcheck="false" autocomplete="off" aria-label="Address bar">
+  </div>
+  <button id="servo" class="pillBtn" title="Open current URL in Servo" hidden>Servo</button>
+  <button id="visionxr" class="pillBtn" title="Open local VisionXR Workspace">XR</button>
+  <button id="ext" title="Open in system browser" aria-label="Open in system browser">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3h7v7"/><path d="M10 14 21 3"/><path d="M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5"/></svg>
+  </button>
+  <button id="devtools" title="Toggle DevTools" aria-label="Toggle DevTools">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+  </button>
+</div>
+<script>
+  const send = (type, value = '') => window.ipc.postMessage(JSON.stringify({ type, value }));
+  const addr = document.getElementById('addr');
+  const sec = document.getElementById('sec');
+  document.getElementById('back').onclick = () => send('back');
+  document.getElementById('fwd').onclick = () => send('forward');
+  document.getElementById('reload').onclick = () => send('reload');
+  document.getElementById('home').onclick = () => send('home');
+  document.getElementById('ext').onclick = () => send('external', addr.value);
+  document.getElementById('servo').onclick = () => send('servo', addr.value);
+  document.getElementById('visionxr').onclick = () => send('navigate', 'http://127.0.0.1:18765/');
+  document.getElementById('devtools').onclick = () => send('devtools');
+  addr.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      send('navigate', addr.value);
+      addr.blur();
+    }
+  });
+  addr.addEventListener('focus', () => addr.select());
+  window.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l') {
+      e.preventDefault();
+      addr.focus();
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r') {
+      e.preventDefault();
+      send('reload');
+    } else if (e.altKey && e.key === 'ArrowLeft') {
+      e.preventDefault();
+      send('back');
+    } else if (e.altKey && e.key === 'ArrowRight') {
+      e.preventDefault();
+      send('forward');
+    }
+  });
+  window.__setChromeState = (url, badge, servoAvailable) => {
+    if (document.activeElement !== addr && url) addr.value = url;
+    if (badge) {
+      sec.textContent = badge;
+      sec.className = 'badge ' + (badge === 'HTTPS' ? 'ok' : badge === 'HTTP' ? 'warn' : '');
+    }
+    if (typeof servoAvailable === 'boolean') {
+      document.getElementById('servo').hidden = !servoAvailable;
+    }
+  };
+</script>
+</body>
+</html>

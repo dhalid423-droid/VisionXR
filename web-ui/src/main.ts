@@ -71,6 +71,7 @@ import {
   toggleBookmark,
   isBookmarked,
   suggestAddresses,
+  isIframeBlockedEngine,
   type BrowserSettings,
 } from './browser-core.js';
 import {
@@ -590,6 +591,7 @@ const web = makePanel(
      <input class="waddr" placeholder="Search Google or enter URL" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Browser address bar">
      <button data-act="wAddrGo" class="primary">Go</button>
      <button data-act="wStar" class="wStarB" title="Bookmark" aria-label="Toggle bookmark">${ICONS.star}</button>
+     <button data-act="rustBrowser" class="wRustB" title="Open in Rust Browser (no iframe limits)">Rust</button>
      <a class="btn wOpen" target="_blank" rel="noopener" title="Open externally" aria-label="Open externally">${ICONS.external}</a>
      <button data-act="flat" data-p="web" title="Touch mode" aria-label="Touch mode">${ICONS.touch}</button>
      <button data-act="wClose" title="Close" aria-label="Close browser">${ICONS.close}</button>
@@ -631,7 +633,10 @@ function saveBrowserSettings(): void {
   engineSel?.addEventListener('change', () => {
     browserSettings = { ...browserSettings, engineId: engineSel.value };
     saveBrowserSettings();
-    toast('🔍 Search engine: ' + engineSel.options[engineSel.selectedIndex].text);
+    const note = isIframeBlockedEngine(engineSel.value)
+      ? ' (works in Native GeckoView / Rust Browser; iframes block it)'
+      : '';
+    toast('Search engine: ' + engineSel.options[engineSel.selectedIndex].text + note);
   });
   winsSel?.addEventListener('change', () => {
     browserSettings = { ...browserSettings, maxActiveWins: Number(winsSel.value) };
@@ -674,6 +679,7 @@ const WIN_HTML = `
     <input class="waddr winaddr" placeholder="Search or enter URL" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Window address bar">
     <button data-wact="go" class="primary">Go</button>
     <button data-wact="desk" title="Desktop site" aria-label="Toggle desktop site">Desk</button>
+    <button data-wact="rust" title="Open in Rust Browser">Rust</button>
     <a class="btn winopen" target="_blank" rel="noopener" title="Open externally" aria-label="Open externally">${ICONS.external}</a>
     <button data-wact="touch" title="Touch mode" aria-label="Touch mode">${ICONS.touch}</button>
     <button data-wact="min" title="Minimize" aria-label="Minimize">${ICONS.minimize}</button>
@@ -701,6 +707,66 @@ function horizFwd(): any {
 function relYawOf(o: PanelObj): number {
   const f = horizFwd();
   return relativeYaw(f.x, f.z, o.position.x, o.position.z);
+}
+
+let rustBrowserAvailable = false;
+let rustBrowserEngines: string[] = [];
+
+async function probeRustBrowser(): Promise<void> {
+  if (nativeBridge) return;
+  try {
+    const token = localStorage.getItem('visionxr-cast-token') || '';
+    const r = await fetch('/api/browser/status', {
+      cache: 'no-store',
+      headers: token ? { 'x-visionxr-token': token } : {},
+    });
+    if (!r.ok) return;
+    const data = await r.json();
+    rustBrowserAvailable = data?.available === true;
+    rustBrowserEngines = Array.isArray(data?.engines) ? data.engines : [];
+    const btn = document.querySelector('#bNativeBrowser');
+    if (btn && rustBrowserAvailable) {
+      btn.textContent = `Open Rust Browser (${rustBrowserEngines.join(', ')})`;
+    }
+    if (!devP.element.hidden) renderDevStats();
+  } catch {
+    rustBrowserAvailable = false;
+  }
+}
+void probeRustBrowser();
+
+async function openRustBrowser(rawUrl: string): Promise<boolean> {
+  const url = /^https?:\/\//i.test(rawUrl)
+    ? rawUrl
+    : resolveBrowserInput(rawUrl || DEFAULT_BROWSER_URL, {
+        ...browserSettings,
+        engineId: 'google',
+      });
+  if (!/^https?:\/\//i.test(url)) return false;
+  try {
+    const token = localStorage.getItem('visionxr-cast-token') || '';
+    const r = await fetch('/api/browser/open', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(token ? { 'x-visionxr-token': token } : {}),
+      },
+      body: JSON.stringify({ url }),
+    });
+    if (r.ok) {
+      toast('Opened in Rust Browser (visionxr-browser)');
+      return true;
+    }
+  } catch {
+    /* host unreachable or remote LAN caller */
+  }
+  return false;
+}
+
+function isLikelyIframeBlocked(url: string): boolean {
+  return /^https?:\/\/(www\.)?(google\.com\/search|duckduckgo\.com|github\.com|youtube\.com\/watch)/i.test(
+    url,
+  );
 }
 
 function setSecurityBadge(el: HTMLElement | null, url: string, isSecure?: boolean): void {
@@ -783,6 +849,13 @@ function winLoad(w: WinRec, input: string, push = true): void {
   (q(w.o, '.winopen') as HTMLAnchorElement).href = u;
   load.style.display = 'flex';
   f.onload = () => (load.style.display = 'none');
+  if (isLikelyIframeBlocked(u)) {
+    toast(
+      rustBrowserAvailable
+        ? 'Site blocks iframes — click "Rust" to open in full Rust Browser'
+        : 'Site blocks iframes — click external open',
+    );
+  }
   w.title = bookmarkName(u);
   w.o.element.title = w.title;
 }
@@ -1111,6 +1184,14 @@ function runWinAct(b: HTMLElement): void {
     } else {
       toast('Desktop user-agent toggle requires Android GeckoView');
     }
+  } else if (act === 'rust') {
+    const target = (q(w.o, '.winaddr') as HTMLInputElement).value.trim() || w.url || DEFAULT_BROWSER_URL;
+    void openRustBrowser(target).then((ok) => {
+      if (!ok) {
+        const opened = window.open(target, '_blank', 'noopener');
+        if (!opened) toast('Rust Browser is available on the laptop host (localhost).');
+      }
+    });
   } else if (act === 'min') {
     // Minimize = collapse the panel body AND suspend the tab (URL kept).
     const el = w.o.element;
@@ -1417,7 +1498,14 @@ function renderDevStats(): void {
   const box = devP.element.querySelector('.devStats') as HTMLElement | null;
   if (!box) return;
   const items: Array<[string, string]> = [
-    ['Browser engine', nativeBridge ? 'Mozilla GeckoView 145 (native overlay)' : 'Web iframe fallback (standalone)'],
+    [
+      'Browser engine',
+      nativeBridge
+        ? 'Mozilla GeckoView 145 (native overlay)'
+        : rustBrowserAvailable
+          ? `Rust Browser (${rustBrowserEngines.join(', ')}) + iframe panel`
+          : 'Web iframe fallback (standalone)',
+    ],
     ['Native bridge', nativeBridge ? 'Connected (v2)' : 'Not detected'],
     ['Spatial windows', `${wins.length} open · ${wins.filter((w) => !w.suspended).length} active`],
     ['Performance', `${perfLabel(perfProfile)} · ${fps} fps · DPR ${DPR}`],
@@ -2410,6 +2498,12 @@ function openWeb(u: string, push = true): void {
     const first = !webNativeActive;
     webNativeActive = true;
     void nativeBridge.request({ type: first ? 'open' : 'navigate', windowId: WEB_PANEL_WIN_ID, url: u });
+  } else if (isLikelyIframeBlocked(u)) {
+    toast(
+      rustBrowserAvailable
+        ? 'Site blocks iframes — click "Rust" to open in full Rust Browser'
+        : 'Site blocks iframes — use external open button',
+    );
   } else {
     toast('Loading page — use external open if site blocks embedding');
   }
@@ -2748,14 +2842,33 @@ const acts: Record<string, (el: HTMLElement) => void> = {
     toast('VisionXR Browser home — shortcut ba address bar theke khulun');
   },
   voice: () => toggleVoice(),
+  rustBrowser: () => {
+    const target =
+      (q(web, '.waddr') as HTMLInputElement)?.value.trim() ||
+      webNav.current() ||
+      'https://www.google.com/';
+    void openRustBrowser(target).then((ok) => {
+      if (!ok) {
+        const opened = window.open(target, '_blank', 'noopener');
+        if (!opened) toast('Rust Browser launches from localhost on the laptop.');
+      }
+    });
+  },
   nativeBrowser: () => {
-    const target = document.querySelector<HTMLInputElement>('#wurl')?.value.trim() || DEFAULT_BROWSER_URL;
+    const raw =
+      document.querySelector<HTMLInputElement>('#wurl')?.value.trim() ||
+      (q(web, '.waddr') as HTMLInputElement)?.value.trim() ||
+      '';
     if (nativeBridge) {
-      spawnWindow(target);
+      spawnWindow(raw || DEFAULT_BROWSER_URL);
       toast('Opening native GeckoView spatial window…');
+    } else if (rustBrowserAvailable) {
+      void openRustBrowser(raw || 'https://www.google.com/').then((ok) => {
+        if (!ok) openWeb(raw || DEFAULT_BROWSER_URL);
+      });
     } else {
-      toast('Native GeckoView runs inside the Android app — using iframe fallback here.');
-      openWeb(target);
+      toast('Opening spatial browser (iframe mode). Run visionxr-browser on laptop for full engine.');
+      openWeb(raw || DEFAULT_BROWSER_URL);
     }
   },
   notesHere: () => front(notesP),

@@ -17,11 +17,16 @@ export interface SearchEngine {
 }
 
 export const SEARCH_ENGINES: SearchEngine[] = [
+  { id: 'wikipedia', name: 'Wikipedia', template: 'https://en.m.wikipedia.org/w/index.php?search={q}' },
+  { id: 'bing', name: 'Bing', template: 'https://www.bing.com/search?q={q}' },
   { id: 'google', name: 'Google', template: 'https://www.google.com/search?q={q}' },
   { id: 'duckduckgo', name: 'DuckDuckGo', template: 'https://duckduckgo.com/?q={q}' },
-  { id: 'bing', name: 'Bing', template: 'https://www.bing.com/search?q={q}' },
-  { id: 'wikipedia', name: 'Wikipedia', template: 'https://en.m.wikipedia.org/w/index.php?search={q}' },
 ];
+
+/** Search engines that send X-Frame-Options / frame-ancestors blocking iframes. */
+export function isIframeBlockedEngine(id: string): boolean {
+  return id === 'google' || id === 'duckduckgo';
+}
 
 export function engineById(id: unknown): SearchEngine {
   const found = SEARCH_ENGINES.find((e) => e.id === id);
@@ -40,8 +45,10 @@ export interface BrowserSettings {
   maxActiveWins: number;
 }
 
+/** Default to Wikipedia for standalone web iframes (Google/DDG block framing).
+ *  Native Android GeckoView and Rust visionxr-browser default to Google. */
 export const DEFAULT_BROWSER_SETTINGS: BrowserSettings = {
-  engineId: 'google',
+  engineId: 'wikipedia',
   maxActiveWins: 2,
 };
 

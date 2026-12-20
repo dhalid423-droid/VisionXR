@@ -1,6 +1,8 @@
 # Build artifacts (rebuild with the commands in README.md)
 native/cv-cpp/build/
 services/host-rust/target/
+apps/browser-rust/target/
+apps/browser-rust/servo/
 web-ui/node_modules/
 web-ui/dist/
 apps/android-kotlin/.gradle/

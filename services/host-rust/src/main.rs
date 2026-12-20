@@ -170,6 +170,99 @@ fn is_json_object(body: &str) -> bool {
     t.starts_with('{') && t.ends_with('}') && !t.contains('\0')
 }
 
+/// Extract a flat JSON string field (handles simple escapes).
+fn extract_json_string(body: &str, field: &str) -> Option<String> {
+    let needle = format!("\"{field}\"");
+    let pos = body.find(&needle)?;
+    let rest = body[pos + needle.len()..].trim_start();
+    let rest = rest.strip_prefix(':')?.trim_start();
+    let rest = rest.strip_prefix('"')?;
+    let mut out = String::new();
+    let mut chars = rest.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => return Some(out),
+            '\\' => match chars.next()? {
+                '"' => out.push('"'),
+                '\\' => out.push('\\'),
+                '/' => out.push('/'),
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                other => out.push(other),
+            },
+            c => out.push(c),
+        }
+    }
+    None
+}
+
+/// Strict http/https check before handing a URL to the local Rust browser binary.
+fn is_safe_browser_url(raw: &str) -> bool {
+    if raw.is_empty() || raw.len() > 2048 {
+        return false;
+    }
+    if raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    let lower = raw.to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+/// Locate the compiled open-source Rust browser (`visionxr-browser`).
+fn find_rust_browser() -> Option<PathBuf> {
+    let name = if cfg!(windows) {
+        "visionxr-browser.exe"
+    } else {
+        "visionxr-browser"
+    };
+    let mut cands = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(repo_root) = exe
+            .parent()
+            .and_then(|p| p.parent())
+            .and_then(|p| p.parent())
+            .and_then(|p| p.parent())
+            .and_then(|p| p.parent())
+        {
+            cands.push(
+                repo_root
+                    .join("apps/browser-rust/target/release")
+                    .join(name),
+            );
+            cands.push(repo_root.join("apps/browser-rust/target/debug").join(name));
+        }
+        if let Some(dir) = exe.parent() {
+            cands.push(dir.join(name));
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        cands.push(cwd.join("apps/browser-rust/target/release").join(name));
+        cands.push(cwd.join("apps/browser-rust/target/debug").join(name));
+    }
+    cands.into_iter().find(|p| p.is_file())
+}
+
+fn find_servo_binary() -> Option<PathBuf> {
+    let name = if cfg!(windows) { "servo.exe" } else { "servo" };
+    if let Ok(path_var) = std::env::var("PATH") {
+        let sep = if cfg!(windows) { ';' } else { ':' };
+        for entry in path_var.split(sep) {
+            let cand = PathBuf::from(entry).join(name);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        let local = cwd.join("apps/browser-rust/servo").join(name);
+        if local.is_file() {
+            return Some(local);
+        }
+    }
+    None
+}
+
 fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -226,6 +319,7 @@ fn respond(stream: &mut TcpStream, status: u16, ctype: &str, body: &[u8]) {
         200 => "OK",
         400 => "Bad Request",
         401 => "Unauthorized",
+        403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
         413 => "Payload Too Large",
@@ -289,6 +383,10 @@ fn handle_hand(stream: &mut TcpStream, body: &str) {
 }
 
 fn handle_client(mut stream: TcpStream, state: Arc<AppState>) {
+    let is_loopback = stream
+        .peer_addr()
+        .map(|addr| addr.ip().is_loopback())
+        .unwrap_or(false);
     // Bound how long a connection may keep a thread waiting for input, so
     // idle sockets (slow-loris) cannot pin threads/file descriptors forever.
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
@@ -407,6 +505,71 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>) {
                 VERSION
             ),
         ),
+        ("GET", "/api/browser/status") => {
+            let has_wry = find_rust_browser().is_some();
+            let has_servo = find_servo_binary().is_some();
+            let mut engines = Vec::new();
+            if has_wry {
+                engines.push("\"wry-webview2\"");
+            }
+            if has_servo {
+                engines.push("\"servo\"");
+            }
+            let available = is_loopback && (has_wry || has_servo);
+            respond_json(
+                &mut stream,
+                200,
+                &format!(
+                    "{{\"ok\":true,\"available\":{available},\"loopback\":{is_loopback},\"engines\":[{}]}}",
+                    engines.join(",")
+                ),
+            );
+        }
+        ("POST", "/api/browser/open") => {
+            // Security: only the laptop user on loopback may spawn desktop windows.
+            if !is_loopback {
+                respond_json(
+                    &mut stream,
+                    403,
+                    "{\"error\":\"desktop browser launch is loopback-only\"}",
+                );
+                return;
+            }
+            let url = extract_json_string(&body, "url")
+                .unwrap_or_else(|| "https://www.google.com/".to_string());
+            if !is_safe_browser_url(&url) {
+                respond_json(
+                    &mut stream,
+                    400,
+                    "{\"error\":\"only http:// or https:// URLs are allowed\"}",
+                );
+                return;
+            }
+            let engine = extract_json_string(&body, "engine").unwrap_or_else(|| "wry".to_string());
+            let launched = if engine.eq_ignore_ascii_case("servo") {
+                find_servo_binary()
+                    .map(|bin| std::process::Command::new(bin).arg(&url).spawn().is_ok())
+                    .unwrap_or(false)
+            } else {
+                find_rust_browser()
+                    .map(|bin| {
+                        std::process::Command::new(bin)
+                            .args(["--url", &url])
+                            .spawn()
+                            .is_ok()
+                    })
+                    .unwrap_or(false)
+            };
+            if launched {
+                respond_json(&mut stream, 200, "{\"ok\":true}");
+            } else {
+                respond_json(
+                    &mut stream,
+                    404,
+                    "{\"error\":\"visionxr-browser binary not found\"}",
+                );
+            }
+        }
         ("GET", "/api/status") => {
             let has_signal = state
                 .cast_signal
@@ -622,5 +785,24 @@ mod tests {
         assert!(!is_json_object("not json"));
         assert!(!extract_numbers("[1, 1e999, 2]").contains(&f64::INFINITY));
         assert!(resolve_static(Path::new("web-ui/dist"), "/index%00.html").is_none());
+    }
+
+    #[test]
+    fn browser_api_url_and_json_helpers() {
+        assert_eq!(
+            extract_json_string(r#"{"url":"https://www.google.com/","engine":"wry"}"#, "url")
+                .as_deref(),
+            Some("https://www.google.com/")
+        );
+        assert_eq!(
+            extract_json_string(r#"{"url":"https://example.com\/a"}"#, "url").as_deref(),
+            Some("https://example.com/a")
+        );
+        assert!(is_safe_browser_url("https://www.youtube.com/watch?v=abc"));
+        assert!(is_safe_browser_url("http://127.0.0.1:18765/"));
+        assert!(!is_safe_browser_url("javascript:alert(1)"));
+        assert!(!is_safe_browser_url("file:///etc/passwd"));
+        assert!(!is_safe_browser_url("https://example.com/ a"));
+        assert!(!is_safe_browser_url("https://example.com/\r\nx"));
     }
 }
