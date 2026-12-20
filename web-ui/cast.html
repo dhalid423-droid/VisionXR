@@ -1,39 +1,69 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>VisionXR Cast</title>
 <style>
-:root{--acc:#5ee0ff;--ink:#f4f7ff}
+:root{
+  --acc:#0a84ff;
+  --ink:#f5f6f8;
+  --muted:rgba(210,216,228,.7);
+  --surface:rgba(28,30,38,.78);
+  --border:rgba(255,255,255,.15);
+}
 *{box-sizing:border-box}
-body{margin:0;min-height:100vh;background:radial-gradient(120% 80% at 50% 0%,#12324a 0%,#05070c 60%);color:var(--ink);font:17px/1.5 -apple-system,BlinkMacSystemFont,Inter,system-ui,sans-serif;display:grid;place-items:center;padding:28px}
-.card{width:min(860px,100%);display:grid;gap:18px}
-h1{font-size:44px;line-height:1.05;margin:0;letter-spacing:-.02em}h1 span{color:var(--acc)}
+body{
+  margin:0;
+  min-height:100vh;
+  background:radial-gradient(900px 560px at 18% 0%,rgba(255,255,255,.08),transparent 58%),radial-gradient(760px 480px at 88% 100%,rgba(10,132,255,.14),transparent 62%),linear-gradient(165deg,#101218 0%,#07080c 100%);
+  color:var(--ink);
+  font:16px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Text",Inter,system-ui,sans-serif;
+  display:grid;
+  place-items:center;
+  padding:28px;
+}
+.card{
+  width:min(860px,100%);
+  display:grid;
+  gap:18px;
+  padding:28px;
+  border-radius:28px;
+  background:var(--surface);
+  border:1px solid var(--border);
+  backdrop-filter:blur(24px) saturate(1.6);
+  -webkit-backdrop-filter:blur(24px) saturate(1.6);
+  box-shadow:0 24px 64px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.22);
+}
+h1{font-size:40px;line-height:1.05;margin:0;letter-spacing:-.03em}
+h1 span{color:var(--acc)}
 .code{display:flex;align-items:center;gap:18px;flex-wrap:wrap}
-.code b{font-size:72px;letter-spacing:.18em;font-variant-numeric:tabular-nums;color:var(--acc);line-height:1}
-.code small{color:#aab4cc;max-width:360px}
-ol{margin:0;padding-left:22px;color:#cdd5ea}ol li{margin:4px 0}
-button{font:700 19px inherit;min-height:58px;padding:0 26px;border-radius:999px;border:0;background:var(--acc);color:#001018;cursor:pointer}
-button.ghost{background:rgba(255,255,255,.1);color:var(--ink);border:1px solid rgba(255,255,255,.2)}
+.code b{font-size:64px;letter-spacing:.18em;font-variant-numeric:tabular-nums;color:var(--ink);line-height:1;background:rgba(255,255,255,.08);border:1px solid var(--border);padding:8px 20px;border-radius:18px}
+.code small{color:var(--muted);max-width:380px}
+ol{margin:0;padding-left:22px;color:rgba(235,238,245,.82)}
+ol li{margin:4px 0}
+button{font:600 16px inherit;min-height:48px;padding:0 22px;border-radius:14px;border:0;background:var(--acc);color:#fff;cursor:pointer;transition:transform .15s ease,filter .15s ease}
+button:hover{filter:brightness(1.08)}
+button:active{transform:scale(.97)}
+button.ghost{background:rgba(255,255,255,.1);color:var(--ink);border:1px solid var(--border)}
 .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
-video{width:100%;aspect-ratio:16/9;background:#000;border-radius:18px;border:1px solid rgba(255,255,255,.15)}
-#st{font-weight:600;color:#9fe9ff}
-.note{color:#8f9ab3;font-size:15px}
+video{width:100%;aspect-ratio:16/9;background:#000;border-radius:18px;border:1px solid var(--border)}
+#st{font-weight:600;color:var(--muted)}
+.note{color:var(--muted);font-size:14px;margin:0}
 </style>
 </head>
 <body>
 <div class="card">
   <h1>VisionXR <span>Cast</span></h1>
-  <div class="code"><b id="code">····</b><small>On your phone in VisionXR: Menu → PS5 cast → type this code → Connect. Signalling goes through the Rust host (same Wi-Fi / served origin).</small></div>
+  <div class="code"><b id="code">····</b><small>On your phone in VisionXR: Control Center → PS5 cast → enter this 4-digit code → Connect cast. Signalling goes through the Rust host.</small></div>
   <ol>
-    <li>Open the <b>PS Remote Play</b> app on this laptop and connect to your PS5.</li>
-    <li>Click <b>Start casting</b> below and pick the <b>PS Remote Play window</b>. In Chrome, choose <b>Entire screen</b> and switch on <b>system audio</b> if you want the sound on your phone.</li>
-    <li>Keep this tab open. Your DualSense stays connected as normal.</li>
+    <li>Open <b>PS Remote Play</b> (or any app window) on this laptop.</li>
+    <li>Click <b>Start casting</b> below and pick the window or screen (toggle system audio if desired).</li>
+    <li>Keep this tab open while streaming.</li>
   </ol>
-  <div class="row"><button id="go">Start casting</button><button id="stop" class="ghost" hidden>Stop</button><span id="st">Getting a code…</span></div>
+  <div class="row"><button id="go">Start casting</button><button id="stop" class="ghost" hidden>Stop</button><span id="st">Preparing pairing code…</span></div>
   <video id="pv" autoplay muted playsinline></video>
-  <p class="note">Video goes straight from this laptop to your phone over your Wi-Fi (WebRTC, H.264 preferred). The Rust host only relays the handshake. Both devices must load pages from the same host origin.</p>
+  <p class="note">Video streams peer-to-peer via WebRTC (H.264 preferred) over your LAN. The Rust host only relays session handshake data.</p>
 </div>
 <script type="module" src="./cast.js"></script>
 </body>

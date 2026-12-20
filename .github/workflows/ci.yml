@@ -122,5 +122,7 @@ jobs:
             app/src/main/java/com/visionxr/gesture/GestureMath.kt \
             app/src/main/java/com/visionxr/pose/PoseMath.kt \
             app/src/main/java/com/visionxr/host/HostClient.kt \
+            app/src/main/java/com/visionxr/browser/BrowserPureUtils.kt \
+            app/src/main/java/com/visionxr/browser/gecko/SpatialWindowRegistry.kt \
             pure-tests/PureTests.kt -include-runtime -d tests.jar
           java -jar tests.jar | grep -q "ALL KOTLIN PURE TESTS PASSED"

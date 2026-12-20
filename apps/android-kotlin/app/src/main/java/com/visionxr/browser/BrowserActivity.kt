@@ -135,7 +135,7 @@ class BrowserActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(6), dp(6), dp(6), dp(6))
-            setBackgroundColor(Color.argb(235, 18, 20, 30))
+            setBackgroundColor(Color.argb(242, 22, 24, 30))
         }
         val back = navButton("‹") { if (webView?.canGoBack() == true) webView?.goBack() }
         val fwd = navButton("›") { if (webView?.canGoForward() == true) webView?.goForward() }
@@ -180,7 +180,7 @@ class BrowserActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(6), dp(4), dp(6), dp(4))
-            setBackgroundColor(Color.argb(235, 18, 20, 30))
+            setBackgroundColor(Color.argb(242, 22, 24, 30))
             visibility = View.GONE
         }
         findInput = EditText(this).apply {
@@ -506,7 +506,12 @@ class BrowserActivity : Activity() {
     }
 
     private val downloadListener = DownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
-        val name = URLUtil.guessFileName(url, contentDisposition, mimeType)
+        val rawName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+        val name = BrowserPureUtils.sanitizeDownloadFilename(rawName)
+        if (!BrowserPureUtils.isSafeNavigationUrl(url)) {
+            toast("Blocked download URL scheme")
+            return@DownloadListener
+        }
         try {
             val req = DownloadManager.Request(Uri.parse(url)).apply {
                 setMimeType(mimeType)
@@ -609,8 +614,8 @@ class BrowserActivity : Activity() {
                 background = GradientDrawable().apply {
                     cornerRadius = dp(14).toFloat()
                     setColor(
-                        if (i == activeIndex) Color.argb(90, 94, 224, 255)
-                        else Color.argb(38, 255, 255, 255)
+                        if (i == activeIndex) Color.argb(72, 255, 255, 255)
+                        else Color.argb(26, 255, 255, 255)
                     )
                 }
                 setPadding(dp(10), dp(6), dp(4), dp(6))
@@ -674,19 +679,8 @@ class BrowserActivity : Activity() {
         webView?.loadUrl(url)
     }
 
-    private fun normalizeAddress(raw: String): String? {
-        val u = raw.trim()
-        if (u.isEmpty()) return null
-        if (UNSAFE_SCHEMES.any { u.startsWith(it, ignoreCase = true) }) return null
-        if (u.startsWith("http://") || u.startsWith("https://")) return u
-        val hostPart = u.substringBefore('/')
-        val isIp = hostPart.substringBefore(':')
-            .matches(Regex("\\d+\\.\\d+\\.\\d+\\.\\d+"))
-        if (hostPart.contains('.') || hostPart.startsWith("localhost") || isIp) {
-            return if (hostPart.startsWith("localhost") || isIp) "http://$u" else "https://$u"
-        }
-        return "https://www.google.com/search?q=" + Uri.encode(u)
-    }
+    private fun normalizeAddress(raw: String): String? =
+        BrowserPureUtils.normalizeAddress(raw, store.searchEngineId)
 
     private fun currentUrl(): String =
         webView?.url ?: tabs.getOrNull(activeIndex)?.url ?: ""

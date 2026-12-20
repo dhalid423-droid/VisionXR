@@ -4,7 +4,21 @@
 
 import { fromSavedPos, toSavedPos, type Vec3 } from './geometry.js';
 
-export type PanelId = 'vid' | 'info' | 'clock' | 'wx' | 'web' | 'kb' | 'stocks' | 'sp' | 'ps' | 'notes' | 'calc' | 'gal';
+export type PanelId =
+  | 'vid'
+  | 'info'
+  | 'clock'
+  | 'wx'
+  | 'web'
+  | 'kb'
+  | 'stocks'
+  | 'sp'
+  | 'ps'
+  | 'notes'
+  | 'calc'
+  | 'gal'
+  | 'files'
+  | 'dev';
 
 export interface PanelDef {
   id: PanelId;
@@ -27,9 +41,11 @@ export const PANEL_DEFS: PanelDef[] = [
   { id: 'sp', title: '♫ Spotify', width: 720, dist: 1300, yaw: -0.5 },
   { id: 'ps', title: '🎮 PS5', width: 960, dist: 1950, yaw: 0 },
   // App-ecosystem panels: hidden until opened (not on the 360 ring).
-  { id: 'notes', title: '📝 Notes', width: 460, dist: 1400, yaw: 0.9 },
-  { id: 'calc', title: '🧮 Calculator', width: 360, dist: 1400, yaw: -0.9 },
-  { id: 'gal', title: '🖼 Gallery', width: 640, dist: 1450, yaw: 1.6 },
+  { id: 'notes', title: 'Notes', width: 460, dist: 1400, yaw: 0.9 },
+  { id: 'calc', title: 'Calculator', width: 360, dist: 1400, yaw: -0.9 },
+  { id: 'gal', title: 'Gallery', width: 640, dist: 1450, yaw: 1.6 },
+  { id: 'files', title: 'Files & Downloads', width: 520, dist: 1400, yaw: 0.45 },
+  { id: 'dev', title: 'Developer Workspace', width: 600, dist: 1420, yaw: -0.45 },
 ];
 
 export function panelDef(id: PanelId): PanelDef {

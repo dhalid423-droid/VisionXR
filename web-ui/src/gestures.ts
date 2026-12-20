@@ -281,3 +281,90 @@ export function landmarkToScreen(
     y: p.y * videoH * s + (viewH - videoH * s) / 2,
   };
 }
+
+/**
+ * One-Euro filter (matches C++ native/cv-cpp/src/visionxr_cv.cpp):
+ * low lag during fast motion, rock-steady when hovering still.
+ */
+export class OneEuroFilter {
+  private prevX = 0;
+  private prevDx = 0;
+  private initialized = false;
+
+  constructor(
+    private readonly minCutoff = 1.2,
+    private readonly beta = 0.008,
+    private readonly dCutoff = 1.0,
+  ) {}
+
+  private alpha(cutoff: number, dt: number): number {
+    const tau = 1 / (2 * Math.PI * cutoff);
+    return 1 / (1 + tau / Math.max(dt, 1e-6));
+  }
+
+  filter(x: number, dtSec: number): number {
+    if (!Number.isFinite(x)) return this.initialized ? this.prevX : 0;
+    const dt = Number.isFinite(dtSec) && dtSec > 1e-6 ? dtSec : 1e-6;
+    if (!this.initialized) {
+      this.prevX = x;
+      this.prevDx = 0;
+      this.initialized = true;
+      return x;
+    }
+    const dx = (x - this.prevX) / dt;
+    const aD = this.alpha(this.dCutoff, dt);
+    const dxHat = aD * dx + (1 - aD) * this.prevDx;
+    const cutoff = this.minCutoff + this.beta * Math.abs(dxHat);
+    const a = this.alpha(cutoff, dt);
+    const xHat = a * x + (1 - a) * this.prevX;
+    this.prevX = xHat;
+    this.prevDx = dxHat;
+    return xHat;
+  }
+
+  reset(): void {
+    this.initialized = false;
+  }
+}
+
+/**
+ * Gesture confidence / debounce stabilizer: requires `confirmFrames`
+ * consecutive identical classifications before switching state, reducing
+ * false-positive flickers near threshold boundaries.
+ */
+export class GestureStabilizer {
+  private stable: GestureName = 'none';
+  private candidate: GestureName = 'none';
+  private count = 0;
+
+  constructor(private readonly confirmFrames = 3) {}
+
+  update(raw: GestureName): GestureName {
+    if (raw === this.stable) {
+      this.candidate = raw;
+      this.count = 0;
+      return this.stable;
+    }
+    if (raw === this.candidate) {
+      this.count++;
+    } else {
+      this.candidate = raw;
+      this.count = 1;
+    }
+    if (this.count >= this.confirmFrames) {
+      this.stable = raw;
+      this.count = 0;
+    }
+    return this.stable;
+  }
+
+  get current(): GestureName {
+    return this.stable;
+  }
+
+  reset(): void {
+    this.stable = 'none';
+    this.candidate = 'none';
+    this.count = 0;
+  }
+}

@@ -3,6 +3,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <limits>
 
 static int failures = 0;
 #define CHECK(cond, msg)                                       \
@@ -135,6 +136,23 @@ int main() {
         visionxr::LandmarkSmoother s;
         auto out = s.smooth(h, 1.0 / 60.0);
         CHECK(std::abs(out[0].x - h[0].x) < 1e-6f, "smoother first frame passthrough");
+        s.reset();
+        auto out2 = s.smooth(h, 1.0 / 60.0);
+        CHECK(std::abs(out2[0].x - h[0].x) < 1e-6f, "smoother reset passthrough");
+    }
+
+    // ---- safety regressions: boxBlur mismatch, grayscale overflow, NaN filter
+    {
+        std::vector<unsigned char> tiny(4, 128);
+        visionxr::boxBlur(tiny, 10, 10, 1);
+        CHECK(tiny.size() == 4 && tiny[0] == 128, "boxBlur ignores undersized buffer");
+        auto huge = visionxr::toGrayscale(rgb, 50000, 50000);
+        CHECK(huge.empty(), "grayscale rejects overflow dimensions");
+        visionxr::OneEuroFilter nf;
+        CHECK(std::isfinite(nf.filter(std::numeric_limits<double>::quiet_NaN(), 1.0 / 60.0)), "filter guards NaN init");
+        double v = nf.filter(0.5, 1.0 / 60.0);
+        double v2 = nf.filter(std::numeric_limits<double>::quiet_NaN(), 1.0 / 60.0);
+        CHECK(std::abs(v2 - v) < 1e-9, "filter holds last good value on NaN");
     }
 
     if (failures == 0) std::printf("ALL C++ CV TESTS PASSED\n");

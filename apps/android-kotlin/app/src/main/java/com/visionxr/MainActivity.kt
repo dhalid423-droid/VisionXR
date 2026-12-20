@@ -22,7 +22,8 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.webkit.WebViewAssetLoader
-import com.visionxr.browser.BrowserActivity
+import com.visionxr.browser.BrowserPureUtils
+import com.visionxr.browser.BrowserStore
 import com.visionxr.browser.gecko.BrowserPermissionManager
 import com.visionxr.browser.gecko.GeckoBrowserActivity
 import com.visionxr.browser.gecko.SpatialBrowserBridge
@@ -57,6 +58,8 @@ class MainActivity : Activity() {
     private var trackerError: String? = null
     private lateinit var poseProvider: SensorPoseProvider
     private lateinit var arProvider: ArPoseProvider
+    private lateinit var browserBtn: Button
+    private var poseStarted = false
     private val executor = Executors.newSingleThreadExecutor()
     private var lastFrameMs = 0L
     private var cameraStarted = false
@@ -68,8 +71,13 @@ class MainActivity : Activity() {
     private var spatialWebView: WebView? = null
     private var spatialHost: SpatialBrowserHost? = null
     private var spatialEnabled = false
+    @Volatile
+    private var trustedMainUrl: String = ""
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+    private var pendingWebPermission: PermissionRequest? = null
+    private var pendingGeoOrigin: String? = null
+    private var pendingGeoCallback: GeolocationPermissions.Callback? = null
 
     // Rust host on the laptop, same Wi-Fi. Start it with --host 0.0.0.0.
     // The address can be overridden at launch (see DEFAULT_HOST_URL).
@@ -93,10 +101,10 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             addView(statusView, FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
-            // Native GeckoView browser (primary; falls back to the WebView
-            // browser inside GeckoBrowserActivity if Gecko cannot start).
-            val browserBtn = Button(this@MainActivity).apply {
-                text = "🌐 Browser"
+            // Native GeckoView browser button (visible in native shell mode;
+            // in embedded spatial mode the Liquid Glass dock launches it cleanly).
+            browserBtn = Button(this@MainActivity).apply {
+                text = "Browser"
                 setOnClickListener {
                     startActivity(Intent(this@MainActivity, GeckoBrowserActivity::class.java))
                 }
@@ -108,11 +116,17 @@ class MainActivity : Activity() {
         setContentView(root)
         setupSpatialWebView(root)
 
+        if (spatialEnabled) {
+            // Embedded spatial UI owns camera/motion/hands via the trusted
+            // WebView; keep native Camera2, MediaPipe and SensorManager idle
+            // so the camera is never stolen or double-allocated.
+            browserBtn.visibility = View.GONE
+            return
+        }
+
         arProvider = ArPoseProvider(this)
         var lastPoseStatusMs = 0L
         poseProvider = SensorPoseProvider(this) { q ->
-            // Pose is consumed by the (future) spatial layer; the status
-            // line is just a heartbeat, so throttle it to 4 Hz.
             val now = SystemClock.uptimeMillis()
             if (now - lastPoseStatusMs >= 250) {
                 lastPoseStatusMs = now
@@ -130,8 +144,7 @@ class MainActivity : Activity() {
             override fun onSurfaceTextureUpdated(surface: android.graphics.SurfaceTexture) = Unit
         }
 
-        // Hand tracker is created eagerly here: a missing model asset
-        // degrades to "camera only" via the catch instead of a crash loop.
+        // Hand tracker is created eagerly only for native shell mode.
         try {
             tracker = MediaPipeHandTracker(this)
         } catch (t: Throwable) {
@@ -147,7 +160,10 @@ class MainActivity : Activity() {
             spatialWebView?.onResume()
             return
         }
-        poseProvider.start()
+        if (::poseProvider.isInitialized) {
+            poseProvider.start()
+            poseStarted = true
+        }
         // Camera was closed in onPause; reopen if the surface is still alive.
         if (textureView.isAvailable) ensureCameraPermissionThenStart()
     }
@@ -159,10 +175,10 @@ class MainActivity : Activity() {
             super.onPause()
             return
         }
-        poseProvider.stop()
-        // Release the camera so it is not held while the app is in the
-        // background (battery, camera lock for other apps, Android may
-        // revoke it anyway on idle).
+        if (poseStarted && ::poseProvider.isInitialized) {
+            poseProvider.stop()
+            poseStarted = false
+        }
         camera?.stop()
         camera = null
         cameraStarted = false
@@ -170,6 +186,10 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        pendingWebPermission?.deny()
+        pendingWebPermission = null
+        pendingGeoCallback?.invoke(pendingGeoOrigin, false, false)
+        pendingGeoCallback = null
         spatialHost?.onDestroy()
         spatialHost = null
         spatialWebView?.let { wv ->
@@ -181,7 +201,7 @@ class MainActivity : Activity() {
         camera?.stop()
         camera = null
         tracker?.close()
-        arProvider.close()
+        if (::arProvider.isInitialized) arProvider.close()
         executor.shutdownNow()
         super.onDestroy()
     }
@@ -221,7 +241,11 @@ class MainActivity : Activity() {
                 builtInZoomControls = false
             }
         }
+        // CRITICAL: setDomain("visionxr.local") is required — without it
+        // WebViewAssetLoader defaults to appassets.androidplatform.net and
+        // https://visionxr.local/assets/web/index.html fails to load.
         val assetLoader = WebViewAssetLoader.Builder()
+            .setDomain("visionxr.local")
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
             .build()
         wv.webViewClient = object : WebViewClient() {
@@ -229,15 +253,61 @@ class MainActivity : Activity() {
                 view: WebView,
                 request: WebResourceRequest,
             ): WebResourceResponse? = assetLoader.shouldInterceptRequest(request.url)
+
+            override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                trustedMainUrl = url.orEmpty()
+            }
+
+            override fun onPageFinished(view: WebView, url: String?) {
+                trustedMainUrl = url.orEmpty()
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                trustedMainUrl = url.orEmpty()
+            }
         }
         wv.webChromeClient = object : WebChromeClient() {
             override fun onPermissionRequest(request: PermissionRequest) {
-                // Only our own embedded UI origin may use camera/mic/geo.
-                val host = request.origin?.host ?: ""
-                if (host == "visionxr.local") {
+                if (!BrowserPureUtils.isTrustedBridgeOrigin(request.origin?.toString())) {
+                    request.deny()
+                    return
+                }
+                val needed = mutableListOf<String>()
+                for (res in request.resources) {
+                    if (res == PermissionRequest.RESOURCE_VIDEO_CAPTURE &&
+                        checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        needed.add(Manifest.permission.CAMERA)
+                    }
+                    if (res == PermissionRequest.RESOURCE_AUDIO_CAPTURE &&
+                        checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        needed.add(Manifest.permission.RECORD_AUDIO)
+                    }
+                }
+                if (needed.isEmpty()) {
                     request.grant(request.resources)
                 } else {
-                    request.deny()
+                    pendingWebPermission?.deny()
+                    pendingWebPermission = request
+                    requestPermissions(needed.toTypedArray(), REQUEST_WEB_MEDIA)
+                }
+            }
+
+            override fun onGeolocationPermissionsShowPrompt(
+                origin: String?,
+                callback: GeolocationPermissions.Callback?,
+            ) {
+                if (callback == null || !BrowserPureUtils.isTrustedBridgeOrigin(origin)) {
+                    callback?.invoke(origin, false, false)
+                    return
+                }
+                if (checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
+                    callback.invoke(origin, true, false)
+                } else {
+                    pendingGeoOrigin = origin
+                    pendingGeoCallback = callback
+                    requestPermissions(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION), REQUEST_WEB_GEO)
                 }
             }
 
@@ -267,13 +337,7 @@ class MainActivity : Activity() {
         val bridge = SpatialBrowserBridge(
             activity = this,
             hostProvider = { getOrCreateSpatialHost(overlay) },
-            isTrustedOrigin = {
-                val u = wv.url ?: ""
-                u.startsWith("https://visionxr.local/") ||
-                    u.startsWith("https://dhalid423-droid.github.io/VisionXR") ||
-                    u.startsWith("http://127.0.0.1:18765") ||
-                    u.startsWith("http://localhost:18765")
-            },
+            isTrustedOrigin = { BrowserPureUtils.isTrustedBridgeOrigin(trustedMainUrl) },
         )
         wv.addJavascriptInterface(bridge, "VisionXRNative")
         SpatialBrowserBridge.webViewRef = wv
@@ -287,7 +351,8 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT,
         ))
         statusView.visibility = View.GONE
-        wv.loadUrl("https://visionxr.local/assets/web/index.html")
+        trustedMainUrl = "https://visionxr.local/assets/web/index.html"
+        wv.loadUrl(trustedMainUrl)
     }
 
     private var spatialOverlay: FrameLayout? = null
@@ -299,7 +364,7 @@ class MainActivity : Activity() {
             val host = SpatialBrowserHost(
                 activity = this,
                 overlayContainer = overlay,
-                store = com.visionxr.browser.BrowserStore(this),
+                store = BrowserStore(this),
                 emit = { json -> SpatialBrowserBridge.emitToWebView(json) },
             )
             spatialHost = host
@@ -342,6 +407,24 @@ class MainActivity : Activity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == BrowserPermissionManager.REQUEST_CODE) {
             spatialHost?.permissionManager?.onRequestPermissionsResult(requestCode, grantResults)
+            return
+        }
+        if (requestCode == REQUEST_WEB_MEDIA) {
+            val req = pendingWebPermission
+            pendingWebPermission = null
+            if (req != null) {
+                val granted = grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }
+                if (granted) req.grant(req.resources) else req.deny()
+            }
+            return
+        }
+        if (requestCode == REQUEST_WEB_GEO) {
+            val cb = pendingGeoCallback
+            val origin = pendingGeoOrigin
+            pendingGeoCallback = null
+            pendingGeoOrigin = null
+            val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
+            cb?.invoke(origin, granted, false)
             return
         }
         if (requestCode == REQUEST_CAMERA) {
@@ -441,6 +524,8 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQUEST_CAMERA = 42
+        private const val REQUEST_WEB_MEDIA = 43
+        private const val REQUEST_WEB_GEO = 44
         // Default laptop host address. Override per device without a rebuild:
         //   adb shell am start -n com.visionxr/.MainActivity --es host http://192.168.1.23:18765
         // The Rust host must run with --host 0.0.0.0 to accept LAN connections.

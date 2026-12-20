@@ -5,24 +5,29 @@ import android.app.AlertDialog
 import android.content.pm.PackageManager
 import android.os.Build
 import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
 
 /**
  * Website-permission prompts for GeckoView. Nothing sensitive is ever
- * auto-granted:
- *  - Android runtime permissions go through the system dialog
- *    (onAndroidPermissionsRequest) and the callback only grants when
- *    every requested permission is actually held.
+ * silently granted:
+ *  - Android runtime permissions use a FIFO queue so concurrent requests
+ *    never overwrite or strand an earlier callback.
  *  - Camera/mic (media) and content permissions (geolocation,
- *    notifications, persistent storage) show an explicit per-origin
- *    dialog; dismissing it denies. Inaudible-autoplay and DRM media-key
- *    system access are allowed without a prompt (they grant no device
- *    access); everything else unknown is denied.
+ *    notifications, persistent storage) always show an explicit per-origin
+ *    dialog; dismissing denies.
+ *  - Provides site-permission inspection and reset via GeckoView 145's
+ *    StorageController API.
  */
 class BrowserPermissionManager(private val activity: Activity) {
 
-    private var pendingCallback: GeckoSession.PermissionDelegate.Callback? = null
-    private var pendingGrantedAll: Boolean = false
+    private data class PendingOsRequest(
+        val missing: Array<String>,
+        val callback: GeckoSession.PermissionDelegate.Callback,
+    )
+
+    private val pendingQueue = ArrayDeque<PendingOsRequest>()
+    private var activeRequest: PendingOsRequest? = null
 
     fun onAndroidPermissionsRequest(
         permissions: Array<String>,
@@ -35,19 +40,30 @@ class BrowserPermissionManager(private val activity: Activity) {
             callback.grant()
             return
         }
-        pendingCallback = callback
-        pendingGrantedAll = false
+        pendingQueue.addLast(PendingOsRequest(missing.toTypedArray(), callback))
+        dispatchNext()
+    }
+
+    private fun dispatchNext() {
+        if (activeRequest != null) return
+        val next = pendingQueue.removeFirstOrNull() ?: return
+        if (!usable()) {
+            next.callback.reject()
+            dispatchNext()
+            return
+        }
+        activeRequest = next
         @Suppress("DEPRECATION")
-        activity.requestPermissions(missing.toTypedArray(), REQUEST_CODE)
+        activity.requestPermissions(next.missing, REQUEST_CODE)
     }
 
     fun onRequestPermissionsResult(requestCode: Int, grantResults: IntArray) {
         if (requestCode != REQUEST_CODE) return
-        val cb = pendingCallback ?: return
-        pendingCallback = null
+        val current = activeRequest ?: return
+        activeRequest = null
         val allGranted = grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }
-        pendingGrantedAll = allGranted
-        if (allGranted) cb.grant() else cb.reject()
+        if (allGranted) current.callback.grant() else current.callback.reject()
+        dispatchNext()
     }
 
     fun onMediaPermissionRequest(
@@ -65,7 +81,7 @@ class BrowserPermissionManager(private val activity: Activity) {
         if (!audio.isNullOrEmpty()) kinds.add("microphone")
         AlertDialog.Builder(activity)
             .setTitle("Allow ${kinds.joinToString(" + ")}?")
-            .setMessage("$uri wants to use your ${kinds.joinToString(" and ")}.")
+            .setMessage("$uri is requesting access to your ${kinds.joinToString(" and ")}.")
             .setPositiveButton("Allow") { _, _ ->
                 callback.grant(video?.firstOrNull(), audio?.firstOrNull())
             }
@@ -83,20 +99,14 @@ class BrowserPermissionManager(private val activity: Activity) {
         ) {
             return GeckoResult.fromValue(GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW)
         }
-        val label = when (type) {
-            GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION -> "location"
-            GeckoSession.PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION -> "notifications"
-            GeckoSession.PermissionDelegate.PERMISSION_PERSISTENT_STORAGE -> "persistent storage"
-            else -> null
-        }
+        val label = permissionLabel(type)
         if (label == null || !usable()) {
             return GeckoResult.fromValue(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
         }
         val result = GeckoResult<Int>()
-        // perm.notifyShown() does not exist in the pinned 145 API.
         AlertDialog.Builder(activity)
             .setTitle("Allow $label?")
-            .setMessage("${perm.uri} is asking for $label access.")
+            .setMessage("${perm.uri} is requesting $label access.")
             .setPositiveButton("Allow") { _, _ ->
                 result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW)
             }
@@ -110,10 +120,49 @@ class BrowserPermissionManager(private val activity: Activity) {
         return result
     }
 
+    fun listStoredPermissions(
+        runtime: GeckoRuntime,
+        onResult: (List<GeckoSession.PermissionDelegate.ContentPermission>) -> Unit,
+    ) {
+        runtime.storageController.getAllPermissions().accept(
+            { perms -> onResult(perms ?: emptyList()) },
+            { _ -> onResult(emptyList()) },
+        )
+    }
+
+    fun setStoredPermission(
+        runtime: GeckoRuntime,
+        perm: GeckoSession.PermissionDelegate.ContentPermission,
+        value: Int,
+    ) {
+        runtime.storageController.setPermission(perm, value)
+    }
+
+    fun cancelPending() {
+        activeRequest?.callback?.reject()
+        activeRequest = null
+        while (pendingQueue.isNotEmpty()) {
+            pendingQueue.removeFirst().callback.reject()
+        }
+    }
+
     private fun usable(): Boolean =
         !activity.isFinishing && (Build.VERSION.SDK_INT < Build.VERSION_CODES.JELLY_BEAN_MR1 || !activity.isDestroyed)
 
     companion object {
         const val REQUEST_CODE = 0xB20
+
+        fun permissionLabel(type: Int): String? = when (type) {
+            GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION -> "location"
+            GeckoSession.PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION -> "notifications"
+            GeckoSession.PermissionDelegate.PERMISSION_PERSISTENT_STORAGE -> "persistent storage"
+            else -> null
+        }
+
+        fun valueLabel(value: Int): String = when (value) {
+            GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW -> "Allowed"
+            GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY -> "Blocked"
+            else -> "Ask"
+        }
     }
 }

@@ -2,15 +2,32 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <limits>
 
 namespace visionxr {
+
+namespace {
+// Guard against absurd dimensions overflowing size_t or allocating gigabytes.
+constexpr std::size_t kMaxImagePixels = 64u * 1024u * 1024u;
+
+bool validDimensions(int width, int height, std::size_t& outPixels) {
+    if (width <= 0 || height <= 0) return false;
+    const auto w = static_cast<std::size_t>(width);
+    const auto h = static_cast<std::size_t>(height);
+    if (w > kMaxImagePixels / h) return false;
+    outPixels = w * h;
+    return true;
+}
+} // namespace
 
 // ---------------------------------------------------------------- image ops
 
 std::vector<unsigned char> toGrayscale(const unsigned char* rgb, int width, int height) {
-    if (rgb == nullptr || width <= 0 || height <= 0) return {};
-    std::vector<unsigned char> gray(static_cast<std::size_t>(width) * height);
-    for (std::size_t i = 0, n = gray.size(); i < n; ++i) {
+    std::size_t n = 0;
+    if (rgb == nullptr || !validDimensions(width, height, n)) return {};
+    std::vector<unsigned char> gray(n);
+    for (std::size_t i = 0; i < n; ++i) {
         const double r = rgb[i * 3], g = rgb[i * 3 + 1], b = rgb[i * 3 + 2];
         gray[i] = static_cast<unsigned char>(std::lround(0.299 * r + 0.587 * g + 0.114 * b));
     }
@@ -18,16 +35,18 @@ std::vector<unsigned char> toGrayscale(const unsigned char* rgb, int width, int 
 }
 
 void boxBlur(std::vector<unsigned char>& gray, int width, int height, int radius) {
-    if (width <= 0 || height <= 0 || radius <= 0) return;
+    std::size_t n = 0;
+    if (radius <= 0 || !validDimensions(width, height, n) || gray.size() < n) return;
+    const int clampedRadius = std::min(radius, 64);
     const std::vector<unsigned char> src = gray;
-    const int window = 2 * radius + 1;
+    const int window = 2 * clampedRadius + 1;
     const double norm = 1.0 / (window * window);
     for (int y = 0; y < height; ++y) {
         for (int x = 0; x < width; ++x) {
             double sum = 0.0;
-            for (int dy = -radius; dy <= radius; ++dy) {
+            for (int dy = -clampedRadius; dy <= clampedRadius; ++dy) {
                 const int yy = std::clamp(y + dy, 0, height - 1);
-                for (int dx = -radius; dx <= radius; ++dx) {
+                for (int dx = -clampedRadius; dx <= clampedRadius; ++dx) {
                     const int xx = std::clamp(x + dx, 0, width - 1);
                     sum += src[static_cast<std::size_t>(yy) * width + xx];
                 }
@@ -42,8 +61,8 @@ std::vector<float> sobelMagnitude(const std::vector<unsigned char>& gray, int wi
     // Guard: callers pass width/height from the image they built `gray` for,
     // but a mismatch would read out of bounds here (every access goes through
     // `at` which clamps only the coordinates, not the buffer length).
-    if (width <= 0 || height <= 0 ||
-        gray.size() < static_cast<std::size_t>(width) * static_cast<std::size_t>(height)) {
+    std::size_t n = 0;
+    if (!validDimensions(width, height, n) || gray.size() < n) {
         return std::vector<float>(gray.size(), 0.f);
     }
     std::vector<float> mag(gray.size(), 0.f);
@@ -137,7 +156,8 @@ double OneEuroFilter::alpha(double cutoff, double dt) const {
 }
 
 double OneEuroFilter::filter(double x, double dtSeconds) {
-    const double dt = std::max(dtSeconds, 1e-6);
+    if (!std::isfinite(x)) return initialized_ ? xPrev_ : 0.0;
+    const double dt = (std::isfinite(dtSeconds) && dtSeconds > 1e-6) ? dtSeconds : 1e-6;
     if (!initialized_) {
         xPrev_ = x;
         dxPrev_ = 0.0;

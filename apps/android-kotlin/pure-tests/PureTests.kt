@@ -1,5 +1,7 @@
 package com.visionxr.puretests
 
+import com.visionxr.browser.BrowserPureUtils
+import com.visionxr.browser.gecko.SpatialWindowRegistry
 import com.visionxr.gesture.Gesture
 import com.visionxr.gesture.GestureMath
 import com.visionxr.gesture.Landmark
@@ -110,6 +112,68 @@ fun main() {
     check(HostClient.tokenHeaderValue(null) == null, "no token -> no header")
     check(HostClient.tokenHeaderValue("") == null, "empty token -> no header")
     check(HostClient.tokenHeaderValue("  s3cret ") == "s3cret", "token trimmed")
+
+    // ---- SpatialWindowRegistry regression tests (requested window ID bug)
+    val reg = SpatialWindowRegistry()
+    check(reg.bindRequested(0, 100) == 0, "window ID 0 stays 0")
+    check(reg.bindRequested(1, 101) == 1, "window ID 1 stays 1")
+    check(reg.bindRequested(5, 105) == 5, "window ID 5 stays 5")
+    check(reg.bindRequested(20, 120) == 20, "window ID 20 stays 20")
+    check(reg.tabIdForWindow(1) == 101, "window 1 routes to tab 101")
+    check(reg.tabIdForWindow(5) == 105, "window 5 routes to tab 105")
+    check(reg.tabIdForWindow(20) == 120, "window 20 routes to tab 120")
+    check(reg.windowIdForTab(105) == 5, "tab 105 reverses to window 5")
+    // Re-binding existing window ID preserves exact ID and cleans old reverse map
+    check(reg.bindRequested(5, 205) == 5, "rebind window ID 5 stays 5")
+    check(reg.windowIdForTab(105) == null, "old tab 105 unbound on rebind")
+    check(reg.tabIdForWindow(5) == 205, "window 5 now targets tab 205")
+    // Popup IDs stay unique and never collide with 0, 1, 5, 20
+    val p1 = reg.allocatePopup(301)
+    val p2 = reg.allocatePopup(302)
+    check(p1 > 20 && p2 > p1, "popup IDs unique and above requested high-water mark")
+    check(setOf(0, 1, 5, 20, p1, p2).size == 6, "all window IDs distinct")
+    // Minimize/nav/rect lookup unaffected by closing unrelated window
+    check(reg.unbindWindow(5) == 205, "close window 5 unbinds tab 205")
+    check(reg.tabIdForWindow(5) == null, "closed window 5 removed")
+    check(reg.tabIdForWindow(1) == 101 && reg.tabIdForWindow(20) == 120, "sibling windows unaffected")
+    // Reverse unbind on renderer closeRequest
+    check(reg.unbindTab(301) == p1 && reg.tabIdForWindow(p1) == null, "unbindTab removes popup cleanly")
+
+    // ---- BrowserPureUtils: URL parsing, strict origin validation, download safety
+    check(BrowserPureUtils.normalizeAddress("example.com") == "https://example.com", "domain -> https")
+    check(BrowserPureUtils.normalizeAddress("localhost:3000/app") == "http://localhost:3000/app", "localhost -> http")
+    check(BrowserPureUtils.normalizeAddress("127.0.0.1:18765") == "http://127.0.0.1:18765", "ipv4 -> http")
+    check(
+        BrowserPureUtils.normalizeAddress("spatial browser")?.startsWith("https://www.google.com/search?q=") == true,
+        "default search engine is Google",
+    )
+    check(
+        BrowserPureUtils.normalizeAddress("spatial", "duckduckgo")?.startsWith("https://duckduckgo.com/?q=") == true,
+        "configured DuckDuckGo search engine",
+    )
+    check(BrowserPureUtils.normalizeAddress("javascript:alert(1)") == null, "javascript blocked")
+    check(BrowserPureUtils.normalizeAddress("java\tscript:alert(1)") == null, "tab-obfuscated javascript blocked")
+    check(BrowserPureUtils.normalizeAddress("data:text/html,hi") == null, "data blocked")
+    check(BrowserPureUtils.normalizeAddress("file:///etc/passwd") == null, "file blocked")
+    check(BrowserPureUtils.isSafeNavigationUrl("https://example.com"), "https safe")
+    check(BrowserPureUtils.isSafeNavigationUrl("http://192.168.1.5:18765/"), "lan http safe")
+    check(!BrowserPureUtils.isSafeNavigationUrl("content://media/external/images/1"), "content blocked")
+    check(!BrowserPureUtils.isSafeNavigationUrl("https://example.com/\r\nX:1"), "crlf blocked")
+
+    // strict origin check for JS bridge
+    check(BrowserPureUtils.isTrustedBridgeOrigin("https://visionxr.local/assets/web/index.html"), "visionxr.local trusted")
+    check(!BrowserPureUtils.isTrustedBridgeOrigin("https://visionxr.local.evil.com/assets/"), "spoofed suffix rejected")
+    check(!BrowserPureUtils.isTrustedBridgeOrigin("https://visionxr.local@evil.com/"), "userinfo spoof rejected")
+    check(!BrowserPureUtils.isTrustedBridgeOrigin("http://visionxr.local/assets/web/index.html"), "http visionxr.local rejected")
+    check(BrowserPureUtils.isTrustedBridgeOrigin("http://127.0.0.1:18765/"), "local host trusted")
+    check(!BrowserPureUtils.isTrustedBridgeOrigin("http://127.0.0.1:9999/"), "wrong port rejected")
+
+    // filename sanitization and deduplication
+    check(BrowserPureUtils.sanitizeDownloadFilename("../../evil.pdf") == "evil.pdf", "traversal stripped")
+    check(BrowserPureUtils.sanitizeDownloadFilename("CON.txt") == "_CON.txt", "reserved name prefixed")
+    check(BrowserPureUtils.sanitizeDownloadFilename("a:b*c?.zip") == "a_b_c_.zip", "illegal chars replaced")
+    check(BrowserPureUtils.dedupeFilename("report.pdf", setOf("report.pdf", "report (1).pdf")) == "report (2).pdf", "dedupe increments suffix")
+    check(BrowserPureUtils.formatBytes(1536L) == "1.5 KB", "format bytes KB")
 
     if (failures == 0) println("ALL KOTLIN PURE TESTS PASSED")
     if (failures > 0) kotlin.system.exitProcess(1)

@@ -3,23 +3,36 @@ package com.visionxr.browser.gecko
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.graphics.Color
 import android.net.Uri
+import android.text.InputType
 import android.view.ViewGroup
 import android.widget.EditText
+import android.widget.LinearLayout
+import com.visionxr.browser.BrowserPureUtils
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.WebRequestError
+import org.mozilla.geckoview.WebResponse
 
 /**
- * GeckoView-backed BrowserEngine: one GeckoSession per tab, single
- * GeckoView in the host container (setSession on tab switch), delegates
- * wired per session. Scheme policy mirrors the WebView fallback browser:
- * http/https/about load in-page; tel/mailto/sms/geo/market go external;
- * javascript:/data:/file:/content:/blob: and anything else is denied.
- * Popups (onNewSession) become real child tabs. Downloads arrive via
- * onExternalResponse and are streamed to disk by BrowserDownloadManager.
+ * GeckoView-backed BrowserEngine: one GeckoSession per tab. Supports both
+ * single-view standalone mode (attachTo / activateTab) and multi-view
+ * spatial overlay mode (viewForTab).
+ *
+ * Security invariants:
+ *  - Only http/https/about load in-page; tel/mailto/sms/geo/market open
+ *    external intents; javascript:/data:/file:/content:/blob: and unknown
+ *    schemes are denied.
+ *  - No JavaScript bridge is ever registered on GeckoView sessions.
+ *  - SSL errors fail closed (GeckoView error pages — never bypassed).
+ *  - Popups (onNewSession) become real child tabs.
+ *  - Downloads arrive via onExternalResponse and stream via the bounded
+ *    BrowserDownloadManager.
  */
 class GeckoBrowserEngine(
     private val activity: Activity,
@@ -32,11 +45,17 @@ class GeckoBrowserEngine(
 
     override var listener: BrowserEngine.Listener? = null
 
-    private val geckoView = GeckoView(activity)
+    private val geckoView = GeckoView(activity).apply {
+        coverUntilFirstPaint(Color.rgb(18, 20, 26))
+    }
     private val tabViews = HashMap<Int, GeckoView>()
-    private var pendingFilePrompt: GeckoSession.PromptDelegate.FilePrompt? = null
-    private var pendingFileResult: GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? = null
 
+    private data class PendingFilePrompt(
+        val prompt: GeckoSession.PromptDelegate.FilePrompt,
+        val result: GeckoResult<GeckoSession.PromptDelegate.PromptResponse>,
+    )
+
+    private val filePromptQueue = ArrayDeque<PendingFilePrompt>()
     private val externalSchemes = setOf("tel", "mailto", "sms", "geo", "market")
 
     // ------------------------------------------------------------- engine
@@ -54,11 +73,17 @@ class GeckoBrowserEngine(
         }
         session.setActive(true)
         session.setFocused(true)
-        geckoView.setSession(session)
+        if (geckoView.session !== session) {
+            geckoView.setSession(session)
+        }
     }
 
     override fun viewForTab(tab: BrowserTabManager.Tab, container: ViewGroup): GeckoView {
-        val view = tabViews.getOrPut(tab.id) { GeckoView(activity) }
+        val view = tabViews.getOrPut(tab.id) {
+            GeckoView(activity).apply {
+                coverUntilFirstPaint(Color.rgb(18, 20, 26))
+            }
+        }
         if (view.parent !== container) {
             (view.parent as? ViewGroup)?.removeView(view)
             container.addView(view)
@@ -66,48 +91,65 @@ class GeckoBrowserEngine(
         val session = openSessionForTab(tab)
         session.setActive(true)
         session.setFocused(true)
-        view.setSession(session)
+        if (view.session !== session) {
+            view.setSession(session)
+        }
         view.tag = session
         return view
     }
 
     override fun openSessionForTab(tab: BrowserTabManager.Tab, loadInitial: Boolean): GeckoSession {
         tab.session?.let { existing ->
-            if (existing.isOpen()) return existing
+            if (existing.isOpen) return existing
         }
         val settings = profileManager.sessionSettings(tab.privateMode, tab.desktopMode)
         val session = GeckoSession(settings)
-        session.setNavigationDelegate(NavDelegate)
-        session.setProgressDelegate(ProgressDelegateImpl)
-        session.setContentDelegate(ContentDelegateImpl)
-        session.setPermissionDelegate(PermissionDelegateImpl)
-        session.setPromptDelegate(PromptDelegateImpl)
+        session.navigationDelegate = navDelegate
+        session.progressDelegate = progressDelegate
+        session.contentDelegate = contentDelegate
+        session.permissionDelegate = permissionDelegate
+        session.promptDelegate = promptDelegate
+        session.finder.displayFlags = GeckoSession.FINDER_DISPLAY_HIGHLIGHT_ALL
         session.open(runtime)
         tab.session = session
         val state = tab.savedState
         when {
             state != null -> session.restoreState(state)
             loadInitial && tab.url.isNotBlank() -> session.loadUri(tab.url)
-            else -> Unit
         }
         return session
     }
 
     override fun discardSession(tab: BrowserTabManager.Tab) {
-        tab.session?.let { session ->
+        val session = tab.session ?: return
+        try {
+            if (geckoView.session === session) geckoView.releaseSession()
+            tabViews[tab.id]?.let { view ->
+                if (view.session === session) view.releaseSession()
+            }
             session.setActive(false)
             session.close()
+        } catch (_: Throwable) {
+            // closing an already-dead session must not abort teardown
         }
         tab.session = null
     }
 
     override fun closeSession(tab: BrowserTabManager.Tab) {
-        tabViews.remove(tab.id)?.let { v -> (v.parent as? ViewGroup)?.removeView(v) }
+        tabViews.remove(tab.id)?.let { view ->
+            try {
+                if (view.session != null) view.releaseSession()
+            } catch (_: Throwable) {
+                // ignore
+            }
+            (view.parent as? ViewGroup)?.removeView(view)
+        }
         discardSession(tab)
         tab.savedState = null
     }
 
     override fun load(tab: BrowserTabManager.Tab, url: String) {
+        if (!BrowserPureUtils.isSafeNavigationUrl(url)) return
         tab.url = url
         openSessionForTab(tab, loadInitial = false).loadUri(url)
     }
@@ -131,43 +173,66 @@ class GeckoBrowserEngine(
     override fun setDesktopMode(tab: BrowserTabManager.Tab, enabled: Boolean) {
         if (tab.desktopMode == enabled) return
         tab.desktopMode = enabled
-        val wasActive = tabManager.activeTab === tab
-        discardSession(tab)
-        if (wasActive) activateTab(tab)
+        val session = tab.session
+        if (session != null && session.isOpen) {
+            // Live switch keeps back/forward history intact.
+            session.settings.setUserAgentMode(
+                if (enabled) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+                else GeckoSessionSettings.USER_AGENT_MODE_MOBILE,
+            )
+            session.settings.setViewportMode(
+                if (enabled) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
+                else GeckoSessionSettings.VIEWPORT_MODE_MOBILE,
+            )
+            session.reload()
+        } else {
+            tabManager.persist()
+        }
     }
 
     override fun find(tab: BrowserTabManager.Tab, query: String, forward: Boolean) {
         val finder = tab.session?.finder ?: return
+        if (query.isEmpty()) {
+            finder.clear()
+            listener?.onFindResult(tab.id, 0, 0, false)
+            return
+        }
         val flags = if (forward) GeckoSession.FINDER_FIND_FORWARD else GeckoSession.FINDER_FIND_BACKWARDS
-        if (query.isEmpty()) finder.clear() else finder.find(query, flags)
+        finder.find(query, flags).accept(
+            { res ->
+                if (res != null) {
+                    listener?.onFindResult(tab.id, res.current, res.total, res.found)
+                }
+            },
+            { _ -> listener?.onFindResult(tab.id, 0, 0, false) },
+        )
     }
 
     override fun clearFind(tab: BrowserTabManager.Tab) {
         tab.session?.finder?.clear()
+        listener?.onFindResult(tab.id, 0, 0, false)
     }
 
     override fun confirmFilePrompt(uris: Array<Uri>) {
-        val prompt = pendingFilePrompt
-        val result = pendingFileResult
-        pendingFilePrompt = null
-        pendingFileResult = null
-        if (prompt != null && result != null) {
-            result.complete(prompt.confirm(activity.applicationContext, uris))
-        }
+        val pending = filePromptQueue.removeFirstOrNull() ?: return
+        pending.result.complete(pending.prompt.confirm(activity.applicationContext, uris))
+        dispatchNextFilePrompt()
     }
 
     override fun cancelFilePrompt() {
-        val prompt = pendingFilePrompt
-        val result = pendingFileResult
-        pendingFilePrompt = null
-        pendingFileResult = null
-        if (prompt != null && result != null) {
-            result.complete(prompt.dismiss())
-        }
+        val pending = filePromptQueue.removeFirstOrNull() ?: return
+        pending.result.complete(pending.prompt.dismiss())
+        dispatchNextFilePrompt()
+    }
+
+    private fun dispatchNextFilePrompt() {
+        val next = filePromptQueue.firstOrNull() ?: return
+        val multiple = next.prompt.type == GeckoSession.PromptDelegate.FilePrompt.Type.MULTIPLE
+        listener?.onFilePrompt(next.prompt.mimeTypes, multiple)
     }
 
     // ---------------------------------------------------------- delegates
-    private val NavDelegate = object : GeckoSession.NavigationDelegate {
+    private val navDelegate = object : GeckoSession.NavigationDelegate {
         override fun onLocationChange(
             session: GeckoSession,
             url: String?,
@@ -177,30 +242,36 @@ class GeckoBrowserEngine(
             val tab = tabManager.tabForSession(session) ?: return
             val safe = url ?: return
             tab.url = safe
-            tab.loading = true
+            tab.isSecure = safe.startsWith("https://", ignoreCase = true)
             listener?.onLocation(tab.id, safe)
         }
 
         override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
-            tabManager.tabForSession(session)?.let { it.canGoBack = canGoBack; listener?.onNavState(it.id) }
+            tabManager.tabForSession(session)?.let {
+                it.canGoBack = canGoBack
+                listener?.onNavState(it.id)
+            }
         }
 
         override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) {
-            tabManager.tabForSession(session)?.let { it.canGoForward = canGoForward; listener?.onNavState(it.id) }
+            tabManager.tabForSession(session)?.let {
+                it.canGoForward = canGoForward
+                listener?.onNavState(it.id)
+            }
         }
 
         override fun onLoadRequest(
             session: GeckoSession,
             request: GeckoSession.NavigationDelegate.LoadRequest,
         ): GeckoResult<AllowOrDeny>? {
-            val uri = request.uri ?: return GeckoResult.fromValue(AllowOrDeny.DENY)
+            val uri = request.uri
             val scheme = try {
                 Uri.parse(uri).scheme?.lowercase()
-            } catch (t: Throwable) {
+            } catch (_: Throwable) {
                 null
             }
             return when {
-                scheme == "http" || scheme == "https" || scheme == "about" -> null // ALLOW (unhandled)
+                BrowserPureUtils.isSafeNavigationUrl(uri) -> null // allow
                 scheme != null && scheme in externalSchemes -> {
                     listener?.onExternalScheme(uri)
                     GeckoResult.fromValue(AllowOrDeny.DENY)
@@ -211,10 +282,12 @@ class GeckoBrowserEngine(
 
         override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
             val parent = tabManager.tabForSession(session) ?: return null
+            val safeUrl = if (BrowserPureUtils.isSafeNavigationUrl(uri)) uri else "about:blank"
             val child = tabManager.addTab(
-                url = uri.ifBlank { "about:blank" },
+                url = safeUrl,
                 privateMode = parent.privateMode,
                 desktopMode = parent.desktopMode,
+                group = parent.group,
             )
             val childSession = openSessionForTab(child, loadInitial = false)
             listener?.onPopup(child.id)
@@ -224,7 +297,7 @@ class GeckoBrowserEngine(
         override fun onLoadError(
             session: GeckoSession,
             uri: String?,
-            error: org.mozilla.geckoview.WebRequestError,
+            error: WebRequestError,
         ): GeckoResult<String>? {
             val tab = tabManager.tabForSession(session) ?: return null
             tab.loading = false
@@ -233,7 +306,7 @@ class GeckoBrowserEngine(
         }
     }
 
-    private val ProgressDelegateImpl = object : GeckoSession.ProgressDelegate {
+    private val progressDelegate = object : GeckoSession.ProgressDelegate {
         override fun onPageStart(session: GeckoSession, url: String) {
             val tab = tabManager.tabForSession(session) ?: return
             tab.loading = true
@@ -251,12 +324,21 @@ class GeckoBrowserEngine(
             listener?.onProgress(tab.id, progress)
         }
 
+        override fun onSecurityChange(
+            session: GeckoSession,
+            securityInfo: GeckoSession.ProgressDelegate.SecurityInformation,
+        ) {
+            val tab = tabManager.tabForSession(session) ?: return
+            tab.isSecure = securityInfo.isSecure
+            listener?.onSecurityChange(tab.id, securityInfo.isSecure)
+        }
+
         override fun onSessionStateChange(session: GeckoSession, sessionState: GeckoSession.SessionState) {
             tabManager.tabForSession(session)?.savedState = sessionState
         }
     }
 
-    private val ContentDelegateImpl = object : GeckoSession.ContentDelegate {
+    private val contentDelegate = object : GeckoSession.ContentDelegate {
         override fun onTitleChange(session: GeckoSession, title: String?) {
             val tab = tabManager.tabForSession(session) ?: return
             tab.title = title ?: ""
@@ -277,7 +359,7 @@ class GeckoBrowserEngine(
             listener?.onContextMenu(tab.id, element.linkUri, element.srcUri)
         }
 
-        override fun onExternalResponse(session: GeckoSession, response: org.mozilla.geckoview.WebResponse) {
+        override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
             downloadManager.handleExternalResponse(response) { name, ok ->
                 listener?.onDownload(name, ok)
             }
@@ -296,7 +378,7 @@ class GeckoBrowserEngine(
         }
     }
 
-    private val PermissionDelegateImpl = object : GeckoSession.PermissionDelegate {
+    private val permissionDelegate = object : GeckoSession.PermissionDelegate {
         override fun onAndroidPermissionsRequest(
             session: GeckoSession,
             permissions: Array<String>?,
@@ -321,16 +403,16 @@ class GeckoBrowserEngine(
         }
     }
 
-    private val PromptDelegateImpl = object : GeckoSession.PromptDelegate {
+    private val promptDelegate = object : GeckoSession.PromptDelegate {
         override fun onFilePrompt(
             session: GeckoSession,
             prompt: GeckoSession.PromptDelegate.FilePrompt,
         ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? {
             val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
-            pendingFilePrompt = prompt
-            pendingFileResult = result
-            val multiple = prompt.type == GeckoSession.PromptDelegate.FilePrompt.Type.MULTIPLE
-            listener?.onFilePrompt(prompt.mimeTypes, multiple)
+            filePromptQueue.addLast(PendingFilePrompt(prompt, result))
+            if (filePromptQueue.size == 1) {
+                dispatchNextFilePrompt()
+            }
             return result
         }
 
@@ -339,8 +421,6 @@ class GeckoBrowserEngine(
             prompt: GeckoSession.PromptDelegate.AlertPrompt,
         ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? {
             if (!usable()) return GeckoResult.fromValue(prompt.dismiss())
-            // BasePrompt.confirm() is protected in the pinned 145 API; an
-            // alert has no return value, so dismiss() on OK is equivalent.
             val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
             AlertDialog.Builder(activity)
                 .setTitle(prompt.title ?: "Alert")
@@ -357,8 +437,6 @@ class GeckoBrowserEngine(
             prompt: GeckoSession.PromptDelegate.ButtonPrompt,
         ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? {
             if (!usable()) return GeckoResult.fromValue(prompt.dismiss())
-            // Show the dialog and answer synchronously is impossible; use a
-            // deferred result completed by the button handlers.
             val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
             AlertDialog.Builder(activity)
                 .setTitle(prompt.title ?: "")
@@ -405,10 +483,12 @@ class GeckoBrowserEngine(
             val user = EditText(activity).apply { hint = "Username" }
             val pass = EditText(activity).apply {
                 hint = "Password"
-                inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             }
-            val box = android.widget.LinearLayout(activity).apply {
-                orientation = android.widget.LinearLayout.VERTICAL
+            val box = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                val pad = (16 * activity.resources.displayMetrics.density).toInt()
+                setPadding(pad, pad / 2, pad, 0)
                 addView(user)
                 addView(pass)
             }
@@ -449,14 +529,9 @@ class GeckoBrowserEngine(
                 .show()
             return result
         }
-
-        // onBeforeUnloadPrompt is intentionally not overridden: in the
-        // pinned 145 API BasePrompt.confirm() is protected, and returning
-        // null (Gecko's default) safely stays on the page.
     }
 
     private fun usable(): Boolean = !activity.isFinishing && !activity.isDestroyed
 
-    // External scheme helper (kept for the activity's intent handling).
     fun externalIntent(uri: String): Intent = Intent(Intent.ACTION_VIEW, Uri.parse(uri))
 }

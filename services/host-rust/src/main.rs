@@ -97,7 +97,9 @@ fn extract_numbers(body: &str) -> Vec<f64> {
                 i += 1;
             }
             if let Ok(v) = body[start..i].parse::<f64>() {
-                out.push(v);
+                if v.is_finite() {
+                    out.push(v);
+                }
             }
         } else {
             i += 1;
@@ -111,14 +113,61 @@ fn content_type(path: &Path) -> &'static str {
         Some("html") => "text/html; charset=utf-8",
         Some("js") | Some("mjs") => "text/javascript; charset=utf-8",
         Some("css") => "text/css; charset=utf-8",
-        Some("json") => "application/json",
+        Some("json") | Some("webmanifest") => "application/json",
         Some("png") => "image/png",
         Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
         Some("svg") => "image/svg+xml",
         Some("ico") => "image/x-icon",
         Some("wasm") => "application/wasm",
+        Some("woff2") => "font/woff2",
+        Some("txt") | Some("md") => "text/plain; charset=utf-8",
         _ => "application/octet-stream",
     }
+}
+
+/// Extract a header value case-insensitively by name while preserving the
+/// original casing of the value (critical for tokens such as x-visionxr-token).
+fn header_value(head: &str, name_lower: &str) -> Option<String> {
+    for line in head.lines().skip(1) {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case(name_lower) {
+                return Some(v.trim().to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Parse Content-Length strictly: reject non-numeric values or conflicting
+/// duplicate headers (request-smuggling defence).
+fn parse_content_length(head: &str) -> Result<usize, &'static str> {
+    let mut found: Option<usize> = None;
+    for line in head.lines().skip(1) {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("content-length") {
+                let parsed = v
+                    .trim()
+                    .parse::<usize>()
+                    .map_err(|_| "invalid content-length")?;
+                if let Some(prev) = found {
+                    if prev != parsed {
+                        return Err("conflicting content-length headers");
+                    }
+                } else {
+                    found = Some(parsed);
+                }
+            }
+        }
+    }
+    Ok(found.unwrap_or(0))
+}
+
+/// Lightweight validation so /api/cast/signal never stores/echoes arbitrary
+/// non-JSON payloads under application/json.
+fn is_json_object(body: &str) -> bool {
+    let t = body.trim();
+    t.starts_with('{') && t.ends_with('}') && !t.contains('\0')
 }
 
 fn percent_decode(s: &str) -> String {
@@ -140,9 +189,12 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Resolve a URL path inside `root`, rejecting `..` traversal.
+/// Resolve a URL path inside `root`, rejecting `..` traversal and null bytes.
 fn resolve_static(root: &Path, url_path: &str) -> Option<PathBuf> {
     let clean = percent_decode(url_path.split('?').next().unwrap_or("/"));
+    if clean.contains('\0') {
+        return None;
+    }
     let mut out = root.to_path_buf();
     for part in clean.split('/') {
         if part.is_empty() || part == "." {
@@ -177,13 +229,14 @@ fn respond(stream: &mut TcpStream, status: u16, ctype: &str, body: &[u8]) {
         404 => "Not Found",
         405 => "Method Not Allowed",
         413 => "Payload Too Large",
+        503 => "Service Unavailable",
         _ => "OK",
     };
     let header = format!(
         // no-cache: browsers must revalidate HTML/JS every load, so a fix
         // shipped to dist/ is picked up immediately instead of being
         // masked by a heuristically-cached old script.
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: SAMEORIGIN\r\nReferrer-Policy: strict-origin-when-cross-origin\r\nConnection: close\r\n\r\n",
         status,
         reason,
         ctype,
@@ -267,19 +320,16 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>) {
                 }
                 if let Some(he) = header_end {
                     let head = String::from_utf8_lossy(&buf[..he]).into_owned();
-                    let declared = head
-                        .lines()
-                        .filter_map(|l| {
-                            let lower = l.to_ascii_lowercase();
-                            lower
-                                .strip_prefix("content-length:")
-                                .map(|v| v.trim().parse::<usize>().unwrap_or(0))
-                        })
-                        .next()
-                        .unwrap_or(0);
+                    let declared = match parse_content_length(&head) {
+                        Ok(n) => n,
+                        Err(msg) => {
+                            respond_json(&mut stream, 400, &format!("{{\"error\":\"{msg}\"}}"));
+                            return;
+                        }
+                    };
                     // A declared body that could never fit the request cap is
                     // a lying header: reject instead of pointless buffering.
-                    if declared > MAX_REQUEST {
+                    if declared > MAX_REQUEST || he.saturating_add(declared) > MAX_REQUEST {
                         respond_json(&mut stream, 413, "{\"error\":\"body too large\"}");
                         return;
                     }
@@ -295,24 +345,20 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>) {
     let head = String::from_utf8_lossy(&buf[..head_end]).into_owned();
     // Chunked transfer-encoding is not decoded by this server; a request
     // that uses it must not have its chunk framing fed to the gesture maths.
-    let head_lower = head.to_ascii_lowercase();
-    if head_lower.contains("transfer-encoding: chunked")
-        || head_lower.contains("transfer-encoding:chunked")
-    {
-        respond_json(&mut stream, 400, "{\"error\":\"chunked not supported\"}");
-        return;
+    if let Some(te) = header_value(&head, "transfer-encoding") {
+        if te.to_ascii_lowercase().contains("chunked") {
+            respond_json(&mut stream, 400, "{\"error\":\"chunked not supported\"}");
+            return;
+        }
     }
     let mut parts = head.split_whitespace();
     let method = parts.next().unwrap_or("");
-    let path = parts.next().unwrap_or("/");
+    let raw_path = parts.next().unwrap_or("/");
+    let clean_path = raw_path.split('?').next().unwrap_or("/");
     let is_head = method.eq_ignore_ascii_case("head");
     // Optional pairing token: /api/* locked when --token/VISIONXR_TOKEN set.
-    if state.token.is_some() && path.starts_with("/api/") {
-        let provided = head.lines().find_map(|l| {
-            l.to_ascii_lowercase()
-                .strip_prefix("x-visionxr-token:")
-                .map(|v| v.trim().to_string())
-        });
+    if state.token.is_some() && clean_path.starts_with("/api/") {
+        let provided = header_value(&head, "x-visionxr-token");
         if !token_ok(state.token.as_deref(), provided.as_deref()) {
             respond_json(&mut stream, 401, "{\"error\":\"unauthorized\"}");
             return;
@@ -321,23 +367,25 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>) {
     let body = String::from_utf8_lossy(&buf[head_end..]).into_owned();
 
     // HEAD must never receive a body (clients trust Content-Length and wait
-    // for bytes that never come). Static paths behave exactly like GET minus
-    // the body; the JSON API has no HEAD semantics, so it gets a bare 405.
+    // for bytes that never come). Static paths use metadata() to avoid loading
+    // entire files into memory just to report Content-Length.
     if is_head {
-        if let Some(file) = resolve_static(&state.root, path) {
-            if let Ok(bytes) = std::fs::read(&file) {
-                let header = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
-                    content_type(&file),
-                    bytes.len()
-                );
-                let _ = stream.write_all(header.as_bytes());
-                let _ = stream.flush();
-                return;
+        if let Some(file) = resolve_static(&state.root, raw_path) {
+            if let Ok(meta) = std::fs::metadata(&file) {
+                if meta.is_file() {
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: SAMEORIGIN\r\nReferrer-Policy: strict-origin-when-cross-origin\r\nConnection: close\r\n\r\n",
+                        content_type(&file),
+                        meta.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes());
+                    let _ = stream.flush();
+                    return;
+                }
             }
         }
         // Missing static file / traversal -> 404; API paths -> 405.
-        let (code, reason) = if path.starts_with("/api/") || path == "/healthz" {
+        let (code, reason) = if clean_path.starts_with("/api/") || clean_path == "/healthz" {
             (405, "Method Not Allowed")
         } else {
             (404, "Not Found")
@@ -350,7 +398,7 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>) {
         return;
     }
 
-    match (method, path) {
+    match (method, clean_path) {
         ("GET", "/healthz") => respond_json(
             &mut stream,
             200,
@@ -378,8 +426,18 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>) {
         }
         ("POST", "/api/hand") => handle_hand(&mut stream, &body),
         ("POST", "/api/cast/signal") => {
+            if !is_json_object(&body) {
+                respond_json(&mut stream, 400, "{\"error\":\"expected JSON object\"}");
+                return;
+            }
             if let Ok(mut slot) = state.cast_signal.lock() {
-                *slot = Some(body.clone());
+                *slot = Some(body.trim().to_string());
+            }
+            respond_json(&mut stream, 200, "{\"ok\":true}");
+        }
+        ("DELETE", "/api/cast/signal") => {
+            if let Ok(mut slot) = state.cast_signal.lock() {
+                *slot = None;
             }
             respond_json(&mut stream, 200, "{\"ok\":true}");
         }
@@ -390,7 +448,7 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>) {
                 None => respond_json(&mut stream, 200, "{\"signal\":null}"),
             }
         }
-        ("GET", _) => match resolve_static(&state.root, path) {
+        ("GET", _) => match resolve_static(&state.root, raw_path) {
             Some(file) => match std::fs::read(&file) {
                 Ok(bytes) => respond(&mut stream, 200, content_type(&file), &bytes),
                 Err(_) => respond_json(&mut stream, 404, "{\"error\":\"not found\"}"),
@@ -468,9 +526,12 @@ fn main() {
     for stream in listener.incoming() {
         match stream {
             Ok(s) => {
-                // Cap concurrent connections: drop (do not queue) when full.
+                // Cap concurrent connections: send 503 cleanly instead of silent reset.
                 if state.active.fetch_add(1, Ordering::SeqCst) >= 64 {
                     state.active.fetch_sub(1, Ordering::SeqCst);
+                    let mut busy = s;
+                    let _ = busy.set_write_timeout(Some(Duration::from_secs(2)));
+                    respond_json(&mut busy, 503, "{\"error\":\"server busy\"}");
                     continue;
                 }
                 let st = Arc::clone(&state);
@@ -529,5 +590,37 @@ mod tests {
         assert!(!token_ok(Some("s3cret"), Some("wrong")));
         assert!(!token_ok(Some("s3cret"), None));
         assert!(!token_ok(Some(""), Some("x")));
+    }
+
+    #[test]
+    fn header_preserves_token_case() {
+        let head =
+            "POST /api/hand HTTP/1.1\r\nHost: localhost\r\nX-VisionXR-Token: AbC-123_XyZ\r\n\r\n";
+        assert_eq!(
+            header_value(head, "x-visionxr-token").as_deref(),
+            Some("AbC-123_XyZ")
+        );
+        assert!(token_ok(
+            Some("AbC-123_XyZ"),
+            header_value(head, "x-visionxr-token").as_deref()
+        ));
+    }
+
+    #[test]
+    fn content_length_validation_and_json_guard() {
+        assert_eq!(
+            parse_content_length("POST / HTTP/1.1\r\nContent-Length: 42\r\n\r\n"),
+            Ok(42)
+        );
+        assert_eq!(parse_content_length("GET / HTTP/1.1\r\n\r\n"), Ok(0));
+        assert!(parse_content_length("POST / HTTP/1.1\r\nContent-Length: abc\r\n\r\n").is_err());
+        assert!(parse_content_length(
+            "POST / HTTP/1.1\r\nContent-Length: 10\r\nContent-Length: 20\r\n\r\n"
+        )
+        .is_err());
+        assert!(is_json_object(r#"{"type":"offer","sdp":"v=0"}"#));
+        assert!(!is_json_object("not json"));
+        assert!(!extract_numbers("[1, 1e999, 2]").contains(&f64::INFINITY));
+        assert!(resolve_static(Path::new("web-ui/dist"), "/index%00.html").is_none());
     }
 }

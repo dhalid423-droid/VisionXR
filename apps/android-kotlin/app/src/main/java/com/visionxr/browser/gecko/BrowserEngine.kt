@@ -6,9 +6,9 @@ import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
 
 /**
- * Engine boundary between the browser UI (GeckoBrowserActivity) and the
- * concrete engine. The activity only talks to this interface; tabs are
- * BrowserTabManager.Tab values. All callbacks arrive on the UI thread.
+ * Engine boundary between browser UI surfaces (GeckoBrowserActivity and
+ * SpatialBrowserHost) and GeckoBrowserEngine. All callbacks arrive on the
+ * UI thread.
  */
 interface BrowserEngine {
 
@@ -19,6 +19,8 @@ interface BrowserEngine {
         fun onPageStarted(tabId: Int, url: String)
         fun onPageFinished(tabId: Int, success: Boolean)
         fun onNavState(tabId: Int)
+        fun onSecurityChange(tabId: Int, isSecure: Boolean) {}
+        fun onFindResult(tabId: Int, current: Int, total: Int, found: Boolean) {}
         fun onFullscreen(fullscreen: Boolean)
         fun onExternalScheme(uri: String)
         fun onContextMenu(tabId: Int, linkUri: String?, srcUri: String?)
@@ -47,9 +49,11 @@ interface BrowserEngine {
      */
     fun viewForTab(tab: BrowserTabManager.Tab, container: ViewGroup): GeckoView
 
-    /** Creates and opens a session for [tab] without attaching it.
-     *  When [loadInitial] is false the caller (Gecko) performs the load
-     *  itself — used for popup tabs (NavigationDelegate.onNewSession). */
+    /**
+     * Creates and opens a session for [tab] without attaching it.
+     * When [loadInitial] is false the caller (Gecko) performs the load
+     * itself — used for popup tabs (NavigationDelegate.onNewSession).
+     */
     fun openSessionForTab(tab: BrowserTabManager.Tab, loadInitial: Boolean = true): GeckoSession
 
     /** Discards the live session but keeps saved state + URL for restore. */
@@ -64,7 +68,7 @@ interface BrowserEngine {
     fun reload(tab: BrowserTabManager.Tab)
     fun stop(tab: BrowserTabManager.Tab)
 
-    /** Desktop/mobile UA: recreates the session with new settings. */
+    /** Desktop/mobile UA + viewport mode toggle (preserves tab history). */
     fun setDesktopMode(tab: BrowserTabManager.Tab, enabled: Boolean)
 
     fun find(tab: BrowserTabManager.Tab, query: String, forward: Boolean)

@@ -17,10 +17,10 @@ export interface SearchEngine {
 }
 
 export const SEARCH_ENGINES: SearchEngine[] = [
-  { id: 'wikipedia', name: 'Wikipedia', template: 'https://en.m.wikipedia.org/w/index.php?search={q}' },
-  { id: 'duckduckgo', name: 'DuckDuckGo', template: 'https://duckduckgo.com/html/?q={q}' },
   { id: 'google', name: 'Google', template: 'https://www.google.com/search?q={q}' },
+  { id: 'duckduckgo', name: 'DuckDuckGo', template: 'https://duckduckgo.com/?q={q}' },
   { id: 'bing', name: 'Bing', template: 'https://www.bing.com/search?q={q}' },
+  { id: 'wikipedia', name: 'Wikipedia', template: 'https://en.m.wikipedia.org/w/index.php?search={q}' },
 ];
 
 export function engineById(id: unknown): SearchEngine {
@@ -41,7 +41,7 @@ export interface BrowserSettings {
 }
 
 export const DEFAULT_BROWSER_SETTINGS: BrowserSettings = {
-  engineId: 'wikipedia',
+  engineId: 'google',
   maxActiveWins: 2,
 };
 
@@ -154,4 +154,26 @@ export function toggleBookmark(
 
 export function isBookmarked(list: Bookmark[], url: string): boolean {
   return list.some((b) => b.url === url);
+}
+
+/** Autocomplete suggestions from bookmarks + history (deduped by URL). */
+export function suggestAddresses(
+  query: string,
+  bookmarks: Bookmark[],
+  history: Bookmark[],
+  limit = 6,
+): Bookmark[] {
+  const q = (query || '').trim().toLowerCase();
+  if (q.length < 2) return [];
+  const seen = new Set<string>();
+  const out: Bookmark[] = [];
+  for (const item of [...bookmarks, ...history]) {
+    if (!item.url || seen.has(item.url)) continue;
+    if (item.url.toLowerCase().includes(q) || item.name.toLowerCase().includes(q)) {
+      seen.add(item.url);
+      out.push(item);
+      if (out.length >= limit) break;
+    }
+  }
+  return out;
 }

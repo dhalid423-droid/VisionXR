@@ -1,20 +1,15 @@
 // Native spatial-browser bridge (TS ⇄ Android GeckoView host), v2.
 //
 // The Android app embeds this TS UI in a trusted WebView and injects
-// `window.VisionXRNative` = { version: 2, postMessage(json) } backed by
-// Kotlin's SpatialBrowserBridge. Messages are JSON envelopes:
-//   TS -> native: { v:2, id?, type, windowId, url?, rect?, enabled? }
+// `window.VisionXRNative` backed by Kotlin's SpatialBrowserBridge.
+// IMPORTANT: Android's @JavascriptInterface exposes methods (getVersion()),
+// NOT numeric properties — detectNativeBridge checks both `version` (mocks /
+// web hosts) and `getVersion()` (real Android bridge).
+//
+// Messages are JSON envelopes:
+//   TS -> native: { v:2, id?, type, windowId, url?, rect?, enabled?, query?, forward?, mode? }
 //   native -> TS: window.__visionxrNativeEvent(json) with
-//                 {type:'result', id, ok, error?} |
-//                 {type:'state', windowId, url, title, loading,
-//                  progress, canGoBack, canGoForward, error?} |
-//                 {type:'popup', windowId, url} |
-//                 {type:'download', name, ok}
-// Window ids are TS WinRec ids; 0 is reserved for the main web panel.
-// This bridge exists ONLY in the trusted app WebView — GeckoView
-// website content never receives it. Standalone web builds simply have
-// no bridge (connectNativeBridge returns null) and keep honest iframe
-// fallback behaviour labelled as such.
+//                 result | state | popup | closed | find | download | downloads
 
 export interface NativeRect {
   left: number;
@@ -24,10 +19,20 @@ export interface NativeRect {
   visible: boolean;
 }
 
+export interface NativeDownloadItem {
+  id?: string;
+  name: string;
+  url?: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  status?: string;
+  timestampMs?: number;
+}
+
 export interface NativeStateEvent {
-  type: 'state' | 'result' | 'popup' | 'download';
+  type: 'state' | 'result' | 'popup' | 'closed' | 'find' | 'download' | 'downloads';
   windowId?: number;
-  id?: number;
+  id?: number | string;
   ok?: boolean;
   error?: string;
   url?: string;
@@ -36,10 +41,30 @@ export interface NativeStateEvent {
   progress?: number;
   canGoBack?: boolean;
   canGoForward?: boolean;
+  isSecure?: boolean;
+  desktopMode?: boolean;
   name?: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  bytesRead?: number;
+  totalBytes?: number;
+  status?: string;
+  current?: number;
+  total?: number;
+  found?: boolean;
+  items?: NativeDownloadItem[];
 }
 
 const MAX_RECT = 10000;
+const ALLOWED_TYPES = new Set([
+  'state',
+  'result',
+  'popup',
+  'closed',
+  'find',
+  'download',
+  'downloads',
+]);
 
 function clampRectNum(v: unknown, fallback = 0): number {
   const n = typeof v === 'number' ? v : NaN;
@@ -67,13 +92,19 @@ export function parseNativeStateEvent(v: unknown): NativeStateEvent | null {
   if (!v || typeof v !== 'object') return null;
   const o = v as Record<string, unknown>;
   const type = o.type;
-  if (type !== 'state' && type !== 'result' && type !== 'popup' && type !== 'download') return null;
-  const e: NativeStateEvent = { type };
+  if (typeof type !== 'string' || !ALLOWED_TYPES.has(type)) return null;
+  const e: NativeStateEvent = { type: type as NativeStateEvent['type'] };
   if (typeof o.windowId === 'number' && Number.isFinite(o.windowId)) e.windowId = Math.trunc(o.windowId);
   if (typeof o.id === 'number' && Number.isFinite(o.id)) e.id = Math.trunc(o.id);
+  else if (typeof o.id === 'string' && o.id) e.id = o.id.slice(0, 80);
   if (typeof o.ok === 'boolean') e.ok = o.ok;
-  if (typeof o.error === 'string' && o.error) e.error = o.error.slice(0, 200);
+  if (typeof o.error === 'string' && o.error) e.error = o.error.slice(0, 240);
   if (typeof o.name === 'string' && o.name) e.name = o.name.slice(0, 200);
+  if (typeof o.mimeType === 'string' && o.mimeType) e.mimeType = o.mimeType.slice(0, 100);
+  if (typeof o.status === 'string' && o.status) e.status = o.status.slice(0, 40);
+  if (typeof o.sizeBytes === 'number' && Number.isFinite(o.sizeBytes)) e.sizeBytes = Math.trunc(o.sizeBytes);
+  if (typeof o.bytesRead === 'number' && Number.isFinite(o.bytesRead)) e.bytesRead = Math.trunc(o.bytesRead);
+  if (typeof o.totalBytes === 'number' && Number.isFinite(o.totalBytes)) e.totalBytes = Math.trunc(o.totalBytes);
   if (typeof o.url === 'string' && o.url) {
     try {
       const p = new URL(o.url).protocol;
@@ -89,11 +120,31 @@ export function parseNativeStateEvent(v: unknown): NativeStateEvent | null {
   }
   if (typeof o.canGoBack === 'boolean') e.canGoBack = o.canGoBack;
   if (typeof o.canGoForward === 'boolean') e.canGoForward = o.canGoForward;
+  if (typeof o.isSecure === 'boolean') e.isSecure = o.isSecure;
+  if (typeof o.desktopMode === 'boolean') e.desktopMode = o.desktopMode;
+  if (typeof o.current === 'number' && Number.isFinite(o.current)) e.current = Math.trunc(o.current);
+  if (typeof o.total === 'number' && Number.isFinite(o.total)) e.total = Math.trunc(o.total);
+  if (typeof o.found === 'boolean') e.found = o.found;
+  if (Array.isArray(o.items)) {
+    e.items = o.items
+      .filter((it): it is Record<string, unknown> => !!it && typeof it === 'object' && typeof (it as any).name === 'string')
+      .slice(0, 100)
+      .map((it) => ({
+        id: typeof it.id === 'string' ? it.id.slice(0, 80) : undefined,
+        name: String(it.name).slice(0, 200),
+        url: typeof it.url === 'string' ? it.url.slice(0, 1000) : undefined,
+        mimeType: typeof it.mimeType === 'string' ? it.mimeType.slice(0, 100) : undefined,
+        sizeBytes: typeof it.sizeBytes === 'number' && Number.isFinite(it.sizeBytes) ? Math.trunc(it.sizeBytes) : undefined,
+        status: typeof it.status === 'string' ? it.status.slice(0, 40) : undefined,
+        timestampMs: typeof it.timestampMs === 'number' && Number.isFinite(it.timestampMs) ? Math.trunc(it.timestampMs) : undefined,
+      }));
+  }
   return e;
 }
 
 interface RawNativeBridge {
-  version: number;
+  version?: number;
+  getVersion?: () => number;
   postMessage(json: string): void;
 }
 
@@ -101,9 +152,31 @@ export function detectNativeBridge(win?: any): RawNativeBridge | null {
   const w: any = win ?? (typeof window !== 'undefined' ? (window as any) : undefined);
   const b = w?.VisionXRNative;
   if (!b || typeof b !== 'object') return null;
-  if (typeof b.version !== 'number' || b.version < 2) return null;
   if (typeof b.postMessage !== 'function') return null;
+  let ver = NaN;
+  if (typeof b.version === 'number') {
+    ver = b.version;
+  } else if (typeof b.getVersion === 'function') {
+    try {
+      ver = Number(b.getVersion());
+    } catch {
+      return null;
+    }
+  }
+  if (!Number.isFinite(ver) || ver < 2) return null;
   return b as RawNativeBridge;
+}
+
+export interface NativeOutgoingMsg {
+  type: string;
+  windowId: number;
+  url?: string;
+  rect?: NativeRect;
+  enabled?: boolean;
+  privateMode?: boolean;
+  query?: string;
+  forward?: boolean;
+  mode?: string;
 }
 
 export class NativeBridgeClient {
@@ -129,7 +202,7 @@ export class NativeBridgeClient {
       }
       const e = parseNativeStateEvent(parsed);
       if (!e) return;
-      if (e.type === 'result' && e.id != null) {
+      if (e.type === 'result' && typeof e.id === 'number') {
         const resolve = client.pending.get(e.id);
         if (resolve) {
           client.pending.delete(e.id);
@@ -143,16 +216,16 @@ export class NativeBridgeClient {
   }
 
   /** Fire-and-forget message (rect updates, close, minimize). */
-  fire(msg: { type: string; windowId: number; url?: string; rect?: NativeRect; enabled?: boolean }): void {
+  fire(msg: NativeOutgoingMsg): void {
     try {
       this.raw.postMessage(JSON.stringify({ v: 2, ...msg }));
     } catch {
-      /* bridge gone — web fallback takes over visually */
+      /* bridge unavailable */
     }
   }
 
   /** Request/response message with correlated result (5 s timeout). */
-  request(msg: { type: string; windowId: number; url?: string; enabled?: boolean }): Promise<boolean> {
+  request(msg: NativeOutgoingMsg): Promise<boolean> {
     const id = ++this.seq;
     return new Promise<boolean>((resolve) => {
       this.pending.set(id, resolve);

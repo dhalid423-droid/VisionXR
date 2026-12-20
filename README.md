@@ -31,6 +31,32 @@ Android app (Kotlin)                          Browser UI (TypeScript)
                     cast.html (laptop): getDisplayMedia ──WebRTC──► phone panel
 ```
 
+## Verification Status Matrix
+
+Status tags used strictly: **IMPLEMENTED** · **BUILD VERIFIED** · **AUTOMATED TEST VERIFIED** · **DEVICE VERIFIED** · **PARTIALLY IMPLEMENTED** · **NOT SUPPORTED**.
+
+| Component | Status | Evidence / Notes |
+|---|---|---|
+| Rust host (`services/host-rust`) | AUTOMATED TEST VERIFIED + BUILD VERIFIED | `cargo fmt --check`, `cargo clippy -- -D warnings`, 11 unit tests, `cargo build --release` passed |
+| C++ CV core (`native/cv-cpp`) | AUTOMATED TEST VERIFIED + BUILD VERIFIED | MSVC 19.44 CMake Release build + `ctest` passed (including overflow/NaN/bounds guards) |
+| TypeScript spatial UI (`web-ui`) | AUTOMATED TEST VERIFIED + BUILD VERIFIED | `tsc`, 43 `node --test` unit tests, `npm run build` passed; start screen visually inspected via headless Chrome |
+| Kotlin pure logic (`BrowserPureUtils`, `SpatialWindowRegistry`, `GestureMath`, `PoseMath`, `HostClient`) | AUTOMATED TEST VERIFIED | Compiled & passed under Kotlin 2.2.10 (`ALL KOTLIN PURE TESTS PASSED`), including window IDs 0/1/5/20 + unique popups |
+| Android GeckoView app (`apps/android-kotlin`, GeckoView `145.0.20251124145406`) | IMPLEMENTED (Android SDK/APK build runs in CI) | SDK platforms/NDK/`adb` are not installed on this machine; CI workflow (`.github/workflows/ci.yml`) compiles `:app:assembleDebug` and uploads `visionxr-debug-apk` |
+| Spatial GeckoView overlays | PARTIALLY IMPLEMENTED | Live hardware-accelerated axis-aligned 2D overlays synced to projected CSS3D rects (no CSS3D perspective skew; hidden edge-on; no screenshot substitution) |
+| ARCore 6DoF world anchors | PARTIALLY IMPLEMENTED | Availability check, session config, pause/resume/close, `updateFrame()` skeleton implemented; full `GLSurfaceView` render loop requires ARCore hardware testing |
+| On-device runtime (Google, YouTube, GitHub, Wikipedia, Docs, WebGL, WebRTC, DRM) | NOT YET DEVICE VERIFIED | Requires physical Android device (`adb` unavailable locally); Widevine DRM for Netflix/Prime is **NOT SUPPORTED / NOT CLAIMED** until verified on hardware |
+| Desktop Firefox-only WebExtensions | PARTIALLY IMPLEMENTED | Only Mozilla-signed, GeckoView-compatible `.xpi` packages installed over HTTPS are supported |
+| Standalone web iframe bypass (X-Frame-Options/CSP/CORS) | NOT SUPPORTED | By security design — sites blocking framing show external-open (`↗`) fallback; Android GeckoView loads them directly |
+| PS5 cast relay | AUTOMATED TEST VERIFIED (relay) / PARTIALLY IMPLEMENTED (E2E) | Single-session latest-wins HTTP JSON relay; end-to-end WebRTC needs two devices |
+
+## Liquid Glass Design System & Animation Engine
+
+- **Visual language (`web-ui/styles.css`)**: Original macOS Liquid Glass / visionOS-inspired neutral smoked/frosted surfaces, subtle top/bottom specular highlights, adaptive contrast, Dark / Light / Automatic theme modes, and 6 accent palettes (`blue`, `silver`, `indigo`, `emerald`, `amber`, `rose`).
+- **CSS3D compositing safety**: `.panel` elements inside `#world` deliberately avoid `backdrop-filter` (prevents 3D flattening/corruption in WebKit/Blink) and use layered optical gradients + inner specular rims + depth shadows instead. Flat 2D HUD chrome (status pill, dock, sheets, compass, toast) uses real `backdrop-filter` and disables it automatically under `.perf-saver` and small viewports.
+- **Animation engine (`web-ui/src/animations.ts`)**: Semi-implicit Euler spring solver with clamped `dt`, shared presets (`windowOpen`, `windowClose`, `windowFocus`, `windowSnap`, `sheet`, `dock`, `gesturePulse`, `environment`), `transform`/`opacity`-only Web Animations, and full support for OS `prefers-reduced-motion` plus the in-app Motion toggle.
+- **Spatial OS UI**: Centered floating glass Dock (Apps, Browser, Windows Overview, Alerts, Snapshot, Camera, Sound, Controls), 13-app Launcher (Browser, YouTube, Music, Gallery, Files & Downloads, Notes, Calculator, Weather, Maps, Clock, 3D Viewer, Developer Workspace, Settings), Control Center (brightness, volume, theme, accent, environment, performance profile, reduced motion, sensors), Notification Center, and Window Overview.
+- **Android Browser (`GeckoBrowserActivity` & `SpatialBrowserHost`)**: Pinned `org.mozilla.geckoview:geckoview:145.0.20251124145406` (newest release line compatible with Kotlin `2.2.10` / `kotlin-stdlib:2.2.20`; GeckoView `148+` pulls `kotlin-stdlib:2.3+`). Features `SpatialWindowRegistry` (fixing positive window ID preservation), `BrowserPureUtils` (Google default search, strict origin checking, filename sanitization & deduplication), bounded 2-thread `BrowserDownloadManager` with progress/cancel/open/share/notifications, `StorageController.clearData` (verified present in GeckoView 145), FIFO runtime permission queue, live desktop/mobile UA+viewport switching, HTTPS security badges, autocomplete suggestions, tab groups, and Extension metadata/permission inspection.
+
 ## Feature status (honest matrix)
 
 Legend: ✅ implemented + tested here · 🟡 implemented, not device-tested ·

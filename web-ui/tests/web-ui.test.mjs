@@ -48,7 +48,8 @@ import { calcInitial, calcPress, parseNotes, serializeNotes, noteWordCount } fro
 import { parseVoiceCommand } from '../dist/voice.js';
 import { parseNativeStateEvent, sanitizeNativeRect, detectNativeBridge, NativeBridgeClient } from '../dist/native-bridge.js';
 import { perfLabel } from '../dist/perf.js';
-import { smoothLandmarks, mouseLookAngles } from '../dist/gestures.js';
+import { smoothLandmarks, mouseLookAngles, OneEuroFilter, GestureStabilizer } from '../dist/gestures.js';
+import { stepSpring, SPRING_PRESETS, isSpringSettled, sampleSpringCurve } from '../dist/animations.js';
 import {
   SEARCH_ENGINES,
   engineById,
@@ -60,6 +61,7 @@ import {
   parseBookmarks,
   toggleBookmark,
   isBookmarked,
+  suggestAddresses,
 } from '../dist/browser-core.js';
 import {
   VR_ENVS,
@@ -566,12 +568,12 @@ test('native bridge v2: state validation, rect sanitize, request correlation', a
 
 test('browser-core: search engines + settings clamps and round-trip', () => {
   assert.equal(engineById('google').template.includes('google.com/search'), true);
-  assert.equal(engineById('junk').id, 'wikipedia'); // unknown -> default
-  assert.equal(engineById(null).id, 'wikipedia');
+  assert.equal(engineById('junk').id, 'google'); // unknown -> default (Google)
+  assert.equal(engineById(null).id, 'google');
   assert.ok(SEARCH_ENGINES.some((e) => e.id === 'duckduckgo'));
   // Address-bar input uses chosen engine only for plain searches.
   const ddg = parseBrowserSettings(JSON.stringify({ engineId: 'duckduckgo', maxActiveWins: 3 }));
-  assert.equal(resolveBrowserInput('visionxr spatial ui', ddg), 'https://duckduckgo.com/html/?q=visionxr%20spatial%20ui');
+  assert.equal(resolveBrowserInput('visionxr spatial ui', ddg), 'https://duckduckgo.com/?q=visionxr%20spatial%20ui');
   assert.equal(resolveBrowserInput('example.com/x', ddg), 'https://example.com/x');
   assert.equal(resolveBrowserInput('127.0.0.1:5678', ddg), 'http://127.0.0.1:5678');
   // Limits clamp to 1..3, garbage falls back to defaults.
@@ -580,7 +582,7 @@ test('browser-core: search engines + settings clamps and round-trip', () => {
   assert.equal(clampMaxActiveWins(2.6), 3);
   assert.equal(clampMaxActiveWins('x'), 2);
   const dflt = parseBrowserSettings(null);
-  assert.equal(dflt.engineId, 'wikipedia');
+  assert.equal(dflt.engineId, 'google');
   assert.equal(dflt.maxActiveWins, 2);
   assert.equal(parseBrowserSettings('not json').maxActiveWins, 2);
   const rt = parseBrowserSettings(serializeBrowserSettings({ engineId: 'bing', maxActiveWins: 1 }));
@@ -632,4 +634,57 @@ test('browser-core: bookmarks parse/toggle/dedupe', () => {
   assert.equal(isBookmarked(removed.list, 'https://d.com'), false);
   assert.deepEqual(parseBookmarks('garbage'), []);
   assert.deepEqual(parseBookmarks(null), []);
+});
+
+test('browser-core: suggestAddresses dedupes bookmarks and history', () => {
+  const bms = [{ name: 'GitHub', url: 'https://github.com' }];
+  const hist = [
+    { name: 'GitHub', url: 'https://github.com' },
+    { name: 'Google Docs', url: 'https://docs.google.com' },
+  ];
+  assert.equal(suggestAddresses('g', bms, hist).length, 0);
+  const hits = suggestAddresses('git', bms, hist);
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].url, 'https://github.com');
+  assert.equal(suggestAddresses('go', bms, hist).length, 1);
+});
+
+test('animations: spring settles cleanly and guards large dt', () => {
+  let s = { value: 0, velocity: 0, target: 1 };
+  for (let i = 0; i < 120; i++) s = stepSpring(s, SPRING_PRESETS.windowOpen, 1 / 60);
+  assert.equal(isSpringSettled(s), true);
+  assert.equal(s.value, 1);
+  const spiked = stepSpring({ value: 0, velocity: 0, target: 1 }, SPRING_PRESETS.windowOpen, 10);
+  assert.ok(Number.isFinite(spiked.value));
+  const curve = sampleSpringCurve(SPRING_PRESETS.sheet, 12);
+  assert.equal(curve[0], 0);
+  assert.equal(curve[curve.length - 1], 1);
+});
+
+test('gestures: OneEuroFilter and GestureStabilizer', () => {
+  const f = new OneEuroFilter();
+  let v = 0;
+  for (let i = 0; i < 150; i++) v = f.filter(0.6, 1 / 60);
+  assert.ok(Math.abs(v - 0.6) < 1e-3);
+  assert.ok(Number.isFinite(f.filter(NaN, 1 / 60)));
+
+  const stab = new GestureStabilizer(3);
+  assert.equal(stab.update('pinch'), 'none');
+  assert.equal(stab.update('pinch'), 'none');
+  assert.equal(stab.update('pinch'), 'pinch');
+  assert.equal(stab.update('fist'), 'pinch'); // single jitter frame ignored
+  assert.equal(stab.update('none'), 'pinch');
+});
+
+test('native bridge v2: detects Android getVersion() and parses new events', () => {
+  const mock = { VisionXRNative: { getVersion: () => 2, postMessage: () => {} } };
+  assert.ok(detectNativeBridge(mock));
+  assert.equal(parseNativeStateEvent({ type: 'closed', windowId: 5 }).windowId, 5);
+  assert.deepEqual(
+    parseNativeStateEvent({ type: 'find', windowId: 1, current: 2, total: 9, found: true }),
+    { type: 'find', windowId: 1, current: 2, total: 9, found: true },
+  );
+  const dls = parseNativeStateEvent({ type: 'downloads', items: [{ name: 'a.pdf', sizeBytes: 1024, status: 'completed' }] });
+  assert.equal(dls.items.length, 1);
+  assert.equal(dls.items[0].name, 'a.pdf');
 });

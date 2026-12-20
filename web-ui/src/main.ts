@@ -11,6 +11,7 @@
 import {
   CursorSmoother,
   DwellClicker,
+  GestureStabilizer,
   PalmHoldDetector,
   PinchDetector,
   classifyGesture,
@@ -69,8 +70,17 @@ import {
   parseBookmarks,
   toggleBookmark,
   isBookmarked,
+  suggestAddresses,
   type BrowserSettings,
 } from './browser-core.js';
+import {
+  animateClose,
+  animateOpen,
+  animatePulse,
+  isReducedMotion,
+  setManualReducedMotion,
+} from './animations.js';
+import { ICONS } from './icons.js';
 import {
   calcInitial,
   calcPress,
@@ -80,7 +90,11 @@ import {
   type CalcState,
 } from './apps.js';
 import { parseVoiceCommand, type VoiceCommand } from './voice.js';
-import { NativeBridgeClient, type NativeStateEvent } from './native-bridge.js';
+import {
+  NativeBridgeClient,
+  type NativeDownloadItem,
+  type NativeStateEvent,
+} from './native-bridge.js';
 import {
   PERF_PROFILES,
   perfById,
@@ -135,7 +149,7 @@ let mirrorCamera = true;
 function applyMirror(): void {
   cam.style.transform = mirrorCamera ? 'scaleX(-1)' : '';
   const b = document.querySelector('#bMirror');
-  if (b) b.textContent = mirrorCamera ? '🪞 Mirror: On' : '🪞 Mirror: Off';
+  if (b) b.textContent = mirrorCamera ? 'Mirror: On' : 'Mirror: Off';
 }
 
 // Opens a camera and auto-picks mirroring. Used by Start, and on demand when
@@ -500,7 +514,7 @@ function setPanelsLocked(on: boolean): void {
   panelsLocked = on;
   const b = document.querySelector('#bLock') as HTMLElement | null;
   if (b) {
-    b.textContent = on ? '🔒 Lock: On' : '🔓 Lock: Off';
+    b.textContent = on ? 'Lock: On' : 'Lock: Off';
     b.classList.toggle('sel', on);
   }
   if (on) {
@@ -568,14 +582,20 @@ info.element.classList.add('info');
 const web = makePanel(
   'web',
   `<div class="wbar wnav">
-     <button data-act="wHome" title="Home">⌂</button>
-     <button data-act="wBack" title="Back">←</button><button data-act="wFwd" title="Forward">→</button><button data-act="wReload" title="Reload">⟳</button>
-     <input class="waddr" placeholder="🔍 Search or type a URL — jekono kichu khulun" autocomplete="off" autocapitalize="off">
-     <button data-act="wAddrGo" class="kgo">Go</button>
-     <button data-act="wStar" class="wStarB" title="Bookmark this page">☆</button>
-     <a class="btn wOpen" target="_blank" rel="noopener" title="Open outside this panel">↗</a>
-     <button data-act="flat" data-p="web">👆 Touch</button><button data-act="wClose">✕</button></div>
-   <div class="wbox"><iframe class="wf" referrerpolicy="no-referrer"></iframe><div class="wload"><span class="wspin"></span>Loading…</div><div class="wtip">Blank? Ei site embed block kore. ↗ dabun — notun tab-e khulbe.</div><div class="wnative" hidden>🦎 GeckoView native browser</div><div class="wstart show"><div class="wstartTitle">🌐 VisionXR Browser</div><p>Address bar-e URL/search likhun, ba nicher shortcut theke khulun</p><div class="tiles">${BROWSER_SHORTCUTS.map((s) => `<button data-act="wGo" data-u="${s.url}">${s.icon} ${s.name}</button>`).join('')}</div></div></div>
+     <button data-act="wHome" title="Home" aria-label="Home">${ICONS.home}</button>
+     <button data-act="wBack" title="Back" aria-label="Back">${ICONS.back}</button>
+     <button data-act="wFwd" title="Forward" aria-label="Forward">${ICONS.fwd}</button>
+     <button data-act="wReload" title="Reload" aria-label="Reload">${ICONS.reload}</button>
+     <span class="wsecBadge" aria-label="Connection security">Local</span>
+     <input class="waddr" placeholder="Search Google or enter URL" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Browser address bar">
+     <button data-act="wAddrGo" class="primary">Go</button>
+     <button data-act="wStar" class="wStarB" title="Bookmark" aria-label="Toggle bookmark">${ICONS.star}</button>
+     <a class="btn wOpen" target="_blank" rel="noopener" title="Open externally" aria-label="Open externally">${ICONS.external}</a>
+     <button data-act="flat" data-p="web" title="Touch mode" aria-label="Touch mode">${ICONS.touch}</button>
+     <button data-act="wClose" title="Close" aria-label="Close browser">${ICONS.close}</button>
+   </div>
+   <div class="wsuggest" hidden></div>
+   <div class="wbox"><iframe class="wf" referrerpolicy="no-referrer"></iframe><div class="wload"><span class="wspin"></span>Loading…</div><div class="wtip">Site refused iframe embedding. Use ${ICONS.external} to open externally, or the Android GeckoView browser.</div><div class="wnative" hidden><span>GeckoView live surface</span><small class="sub">Hardware-accelerated native browser overlay</small></div><div class="wstart show"><div class="wstartTitle">VisionXR Browser</div><p>Search with Google or enter a URL. Shortcuts below open instantly.</p><div class="tiles">${BROWSER_SHORTCUTS.map((s) => `<button data-act="wGo" data-u="${s.url}">${s.name}</button>`).join('')}</div></div></div>
    <div class="wlinks svcLinks">${shortcutLinksHtml()}</div>
    <div class="wlinks wmarks" hidden></div>`,
 );
@@ -639,24 +659,30 @@ interface WinRec {
   native?: boolean;
   nativeOpened?: boolean;
   loading?: boolean;
+  isSecure?: boolean;
+  desktopMode?: boolean;
 }
 const wins: WinRec[] = [];
 let winSeq = 0;
 
 const WIN_HTML = `
   <div class="wbar wnav">
-    <button data-wact="back" title="Back">←</button>
-    <button data-wact="fwd" title="Forward">→</button>
-    <button data-wact="reload" title="Reload">⟳</button>
-    <input class="waddr winaddr" placeholder="🔍 URL / search" autocomplete="off" autocapitalize="off" spellcheck="false">
-    <button data-wact="go" class="kgo">Go</button>
-    <a class="btn winopen" target="_blank" rel="noopener" title="Open in a normal tab">↗</a>
-    <button data-wact="touch" title="Full-size touch mode">👆</button>
-    <button data-wact="min" title="Minimize (iframe suspends)">—</button>
-    <button data-wact="small" title="Smaller">−</button><button data-wact="big" title="Bigger">+</button>
-    <button data-wact="close" class="kgo" title="Close window">✕</button>
+    <button data-wact="back" title="Back" aria-label="Back">${ICONS.back}</button>
+    <button data-wact="fwd" title="Forward" aria-label="Forward">${ICONS.fwd}</button>
+    <button data-wact="reload" title="Reload" aria-label="Reload">${ICONS.reload}</button>
+    <span class="wsecBadge" aria-label="Security status">—</span>
+    <input class="waddr winaddr" placeholder="Search or enter URL" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Window address bar">
+    <button data-wact="go" class="primary">Go</button>
+    <button data-wact="desk" title="Desktop site" aria-label="Toggle desktop site">Desk</button>
+    <a class="btn winopen" target="_blank" rel="noopener" title="Open externally" aria-label="Open externally">${ICONS.external}</a>
+    <button data-wact="touch" title="Touch mode" aria-label="Touch mode">${ICONS.touch}</button>
+    <button data-wact="min" title="Minimize" aria-label="Minimize">${ICONS.minimize}</button>
+    <button data-wact="small" title="Smaller" aria-label="Smaller">${ICONS.minus}</button>
+    <button data-wact="big" title="Bigger" aria-label="Bigger">${ICONS.plus}</button>
+    <button data-wact="close" class="primary" title="Close" aria-label="Close window">${ICONS.close}</button>
   </div>
-  <div class="wbox winbox"><iframe class="wf" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe><div class="wload"><span class="wspin"></span>Loading…</div><div class="wtip">Blank? Ei site iframe block kore — ↗ dabun (bairer tab-e khulbe).</div><div class="wnative" hidden>🦎 GeckoView native browser</div><div class="wsusp" hidden><p>Tab unloaded to save memory</p><button data-wact="resume">Open tab</button></div></div>
+  <div class="wsuggest" hidden></div>
+  <div class="wbox winbox"><iframe class="wf" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe><div class="wload"><span class="wspin"></span>Loading…</div><div class="wtip">Site blocked iframe embedding — use ${ICONS.external} to open externally.</div><div class="wnative" hidden><span>GeckoView live surface</span><small class="sub">Hardware-accelerated native browser overlay</small></div><div class="wsusp" hidden><p>Tab suspended to conserve memory</p><button data-wact="resume" class="primary">Resume tab</button></div></div>
   <div class="grab"></div>`;
 
 function winOf(el: HTMLElement | null): WinRec | null {
@@ -677,6 +703,36 @@ function relYawOf(o: PanelObj): number {
   return relativeYaw(f.x, f.z, o.position.x, o.position.z);
 }
 
+function setSecurityBadge(el: HTMLElement | null, url: string, isSecure?: boolean): void {
+  if (!el) return;
+  const https = isSecure === true || /^https:\/\//i.test(url);
+  const http = /^http:\/\//i.test(url);
+  el.classList.toggle('secure', https);
+  el.classList.toggle('insecure', !https && http);
+  el.textContent = https ? 'HTTPS' : http ? 'HTTP' : 'Local';
+}
+
+function updateAddrSuggestions(container: HTMLElement | null, query: string, onPick: (url: string) => void): void {
+  if (!container) return;
+  const items = suggestAddresses(query, loadBookmarks(), browserHistory, 5);
+  if (!items.length) {
+    container.hidden = true;
+    container.innerHTML = '';
+    return;
+  }
+  container.innerHTML = items
+    .map((b) => `<button type="button" data-url="${escHtml(b.url)}">${escHtml(b.name)} — ${escHtml(b.url)}</button>`)
+    .join('');
+  container.hidden = false;
+  container.querySelectorAll('button').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const u = btn.getAttribute('data-url') || '';
+      container.hidden = true;
+      onPick(u);
+    });
+  });
+}
+
 function winLoad(w: WinRec, input: string, push = true): void {
   let u = resolveBrowserInput(input, browserSettings);
   // YouTube watch/shorts links cannot be framed — swap to the embed URL so
@@ -689,12 +745,16 @@ function winLoad(w: WinRec, input: string, push = true): void {
   w.url = u;
   w.suspended = false;
   w.lastUsed = performance.now();
+  recordHistory(u, bookmarkName(u));
   const susp = w.o.element.querySelector('.wsusp') as HTMLElement | null;
   if (susp) susp.hidden = true;
   if (push) w.nav.push(u);
   const f = q(w.o, '.wf') as HTMLIFrameElement;
   const addr = q(w.o, '.winaddr') as HTMLInputElement;
   const load = q(w.o, '.wload') as HTMLElement;
+  const sug = w.o.element.querySelector('.wsuggest') as HTMLElement | null;
+  if (sug) sug.hidden = true;
+  setSecurityBadge(w.o.element.querySelector('.wsecBadge'), u, w.isSecure);
   if (nativeBridge) {
     w.native = true;
     f.style.display = 'none';
@@ -711,7 +771,7 @@ function winLoad(w: WinRec, input: string, push = true): void {
         if (!ok) {
           w.loading = false;
           load.style.display = 'none';
-          toast('🦎 GeckoView khulche na — ↗ external ba abar try korun');
+          toast('GeckoView could not open this page — use external open or retry.');
         }
       });
     w.title = bookmarkName(u);
@@ -778,18 +838,25 @@ function spawnWindow(
 
   winLoad(w, u, true);
   enforceWinBudget(w);
-  (q(o, '.winaddr') as HTMLInputElement).addEventListener('keydown', (ev: KeyboardEvent) => {
+  const winAddr = q(o, '.winaddr') as HTMLInputElement;
+  const winSug = o.element.querySelector('.wsuggest') as HTMLElement | null;
+  winAddr.addEventListener('keydown', (ev: KeyboardEvent) => {
     if (ev.key === 'Enter') {
       ev.preventDefault();
-      winLoad(w, (ev.target as HTMLInputElement).value);
+      winLoad(w, winAddr.value);
     }
+  });
+  winAddr.addEventListener('input', () => {
+    updateAddrSuggestions(winSug, winAddr.value, (picked) => winLoad(w, picked));
   });
   if (!opts.silent) {
     o.element.hidden = false;
+    animateOpen(o.element, 260);
     toggleMenu(false);
     toggleLauncher(false);
-    toast(`🌐 Window khulche — ${bookmarkName(u)}. 👆 Touch diye phone-e type korun`);
+    toast(`Opened window: ${bookmarkName(u)}`);
   }
+  renderOverview();
   return w;
 }
 
@@ -804,6 +871,7 @@ function closeWin(w: WinRec): void {
   scene.remove(w.o);
   w.o.element.remove();
   saveLayout();
+  renderOverview();
   toast('Window closed');
 }
 function closeAllWins(): void {
@@ -886,26 +954,55 @@ function spawnNativeWindow(nativeId: number, url: string): void {
   (q(w.o, '.wnative') as HTMLElement).hidden = false;
   (q(w.o, '.wload') as HTMLElement).style.display = 'none';
   (q(w.o, '.winaddr') as HTMLInputElement).value = url;
+  setSecurityBadge(w.o.element.querySelector('.wsecBadge'), url, w.isSecure);
   front(w.o);
-  toast('🦎 Popup tab — GeckoView-te khulche');
+  renderOverview();
+  toast('Popup opened in a spatial GeckoView window');
 }
+
+let nativeDownloads: NativeDownloadItem[] = [];
 
 function onNativeEvent(e: NativeStateEvent): void {
   if (e.type === 'popup' && e.windowId != null) {
     spawnNativeWindow(e.windowId, e.url || 'about:blank');
     return;
   }
+  if (e.type === 'closed' && e.windowId != null) {
+    const target = wins.find((x) => x.id === e.windowId);
+    if (target) closeWin(target);
+    return;
+  }
   if (e.type === 'download') {
-    toast(e.ok ? `⬇ Downloaded: ${e.name ?? ''}` : `Download fail: ${e.name ?? ''}`);
+    if (e.status === 'progress') return;
+    const msg = e.ok ? `Downloaded: ${e.name ?? 'file'}` : `Download failed: ${e.name ?? 'file'}`;
+    pushNotif('Download', msg);
+    toast(msg);
+    if (nativeBridge) void nativeBridge.request({ type: 'listDownloads', windowId: WEB_PANEL_WIN_ID });
+    return;
+  }
+  if (e.type === 'downloads' && e.items) {
+    nativeDownloads = e.items;
+    renderFilesList();
+    return;
+  }
+  if (e.type === 'find') {
+    if (e.found === false) toast('No matches found');
+    else if (typeof e.current === 'number' && typeof e.total === 'number' && e.total >= 0) {
+      toast(`Match ${e.current} of ${e.total}`);
+    }
     return;
   }
   if (e.type !== 'state' || e.windowId == null) return;
   if (e.windowId === WEB_PANEL_WIN_ID) {
     const addr = q(web, '.waddr') as HTMLInputElement | null;
     if (addr && e.url) addr.value = e.url;
+    if (e.url) setSecurityBadge(web.element.querySelector('.wsecBadge'), e.url, e.isSecure);
     const load = q(web, '.wload') as HTMLElement | null;
     if (load) load.style.display = e.loading ? 'flex' : 'none';
-    if (e.error) toast(e.error);
+    if (e.error) {
+      pushNotif('Browser', e.error);
+      toast(e.error);
+    }
     return;
   }
   const w = wins.find((x) => x.id === e.windowId);
@@ -914,14 +1011,28 @@ function onNativeEvent(e: NativeStateEvent): void {
     w.url = e.url;
     (q(w.o, '.winaddr') as HTMLInputElement).value = e.url;
     (q(w.o, '.winopen') as HTMLAnchorElement).href = e.url;
+    setSecurityBadge(w.o.element.querySelector('.wsecBadge'), e.url, e.isSecure);
   }
   if (e.title) {
     w.title = e.title;
     w.o.element.title = e.title;
   }
+  if (typeof e.isSecure === 'boolean') {
+    w.isSecure = e.isSecure;
+    setSecurityBadge(w.o.element.querySelector('.wsecBadge'), w.url, w.isSecure);
+  }
+  if (typeof e.desktopMode === 'boolean') {
+    w.desktopMode = e.desktopMode;
+    const deskBtn = w.o.element.querySelector('[data-wact="desk"]');
+    deskBtn?.classList.toggle('sel', e.desktopMode);
+  }
   w.loading = e.loading === true;
   (q(w.o, '.wload') as HTMLElement).style.display = w.loading ? 'flex' : 'none';
-  if (e.error) toast(e.error);
+  if (e.error) {
+    pushNotif('Browser', e.error);
+    toast(e.error);
+  }
+  renderOverview();
 }
 
 nativeBridge = NativeBridgeClient.connect(onNativeEvent);
@@ -990,17 +1101,28 @@ function runWinAct(b: HTMLElement): void {
     }
   } else if (act === 'go') {
     winLoad(w, (q(w.o, '.winaddr') as HTMLInputElement).value);
+  } else if (act === 'desk') {
+    if (w.native) {
+      const next = !w.desktopMode;
+      w.desktopMode = next;
+      b.classList.toggle('sel', next);
+      void nativeBridge?.request({ type: 'setDesktopMode', windowId: w.id, enabled: next });
+      toast(next ? 'Desktop site enabled' : 'Mobile site enabled');
+    } else {
+      toast('Desktop user-agent toggle requires Android GeckoView');
+    }
   } else if (act === 'min') {
-    // Minimize = collapse the panel body AND suspend the iframe (URL kept).
+    // Minimize = collapse the panel body AND suspend the tab (URL kept).
     const el = w.o.element;
     const min = el.classList.toggle('minwin');
-    b.textContent = min ? '▢' : '—';
+    b.innerHTML = min ? ICONS.expand : ICONS.minimize;
     if (min) {
       suspendWin(w);
-      toast('Window minimized — tab suspended, URL rakha ache');
+      toast('Window minimized — session suspended');
     } else {
       resumeWin(w);
     }
+    renderOverview();
   } else if (act === 'resume') {
     resumeWin(w);
   } else if (act === 'touch') {
@@ -1243,6 +1365,70 @@ galP.element.hidden = true;
   input.value = '';
 });
 
+// ------------------------------------------------------ Files / Downloads app
+const filesP = makePanel(
+  'files',
+  `<div class="panelHeader"><b>${ICONS.folder} Files &amp; Downloads</b><div class="row" style="gap:6px"><button data-act="filesPick" class="primary">Inspect local</button><button class="iconBtn" data-act="filesClose" aria-label="Close files">×</button></div></div>
+   <input type="file" class="filesInput" multiple hidden>
+   <div class="fileList"></div>`,
+);
+filesP.element.hidden = true;
+let localInspectedFiles: Array<{ name: string; meta: string }> = [];
+function renderFilesList(): void {
+  const list = filesP.element.querySelector('.fileList') as HTMLElement | null;
+  if (!list) return;
+  const rows: string[] = [];
+  for (const d of nativeDownloads) {
+    const kb = d.sizeBytes && d.sizeBytes > 0 ? `${(d.sizeBytes / 1024).toFixed(1)} KB` : '';
+    rows.push(`<div class="fileRow"><div><strong>${escHtml(d.name)}</strong><small>${escHtml([d.status || 'completed', kb].filter(Boolean).join(' · '))}</small></div><span class="wsecBadge">Download</span></div>`);
+  }
+  for (const f of localInspectedFiles) {
+    rows.push(`<div class="fileRow"><div><strong>${escHtml(f.name)}</strong><small>${escHtml(f.meta)}</small></div><span class="wsecBadge">Local</span></div>`);
+  }
+  list.innerHTML = rows.length
+    ? rows.join('')
+    : '<p class="sub" style="margin:6px 2px">No downloads or selected files yet. Downloads from Android GeckoView appear here automatically.</p>';
+}
+renderFilesList();
+(q(filesP, '.filesInput') as HTMLInputElement).addEventListener('change', (ev: Event) => {
+  const input = ev.target as HTMLInputElement;
+  const picked = Array.from(input.files ?? []);
+  localInspectedFiles = picked.slice(0, 30).map((f) => ({
+    name: f.name,
+    meta: `${f.type || 'file'} · ${(f.size / 1024).toFixed(1)} KB`,
+  }));
+  renderFilesList();
+  input.value = '';
+});
+
+// --------------------------------------------------- Developer Workspace app
+const devP = makePanel(
+  'dev',
+  `<div class="panelHeader"><b>${ICONS.terminal} Developer Workspace</b><button class="iconBtn" data-act="devClose" aria-label="Close developer workspace">×</button></div>
+   <div class="listStack devStats"></div>
+   <div class="row" style="margin-top:10px">
+     <button data-act="openChip" data-mode="win" data-u="http://127.0.0.1:3000/">Local :3000</button>
+     <button data-act="openChip" data-mode="win" data-u="http://127.0.0.1:5173/">Vite :5173</button>
+     <button data-act="openChip" data-mode="win" data-u="http://127.0.0.1:8080/">Server :8080</button>
+   </div>`,
+);
+devP.element.hidden = true;
+function renderDevStats(): void {
+  const box = devP.element.querySelector('.devStats') as HTMLElement | null;
+  if (!box) return;
+  const items: Array<[string, string]> = [
+    ['Browser engine', nativeBridge ? 'Mozilla GeckoView 145 (native overlay)' : 'Web iframe fallback (standalone)'],
+    ['Native bridge', nativeBridge ? 'Connected (v2)' : 'Not detected'],
+    ['Spatial windows', `${wins.length} open · ${wins.filter((w) => !w.suspended).length} active`],
+    ['Performance', `${perfLabel(perfProfile)} · ${fps} fps · DPR ${DPR}`],
+    ['Environment', `${vrEnvById(vrEnv).name} · ${camLive() ? 'Camera live' : 'Camera off'}`],
+    ['Origin', `${location.origin || 'unknown'} (${isSecureContext ? 'Secure' : 'Insecure'})`],
+  ];
+  box.innerHTML = items
+    .map(([k, v]) => `<div class="fileRow"><strong>${escHtml(k)}</strong><small>${escHtml(v)}</small></div>`)
+    .join('');
+}
+
 function tickClock(): void {
   const d = new Date();
   q(clockP, '.t').textContent = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -1473,10 +1659,8 @@ function setWorld(m: 'room' | 'space' | 'vr'): void {
   const bSpace = document.querySelector('#bSpace');
   if (bSpace) bSpace.classList.toggle('sel', m === 'space');
   const compass = document.querySelector('#compass') as HTMLElement | null;
-  // The compass + Open-anything button are permanent 360° HUD elements.
+  // The compass is a permanent 360° HUD element; the launcher lives in the Dock.
   if (compass) compass.hidden = false;
-  const openBtn = document.querySelector('#openBtn') as HTMLElement | null;
-  if (openBtn) openBtn.hidden = false;
   toggleLauncher(false);
 }
 
@@ -1835,30 +2019,292 @@ function drawFx(dt: number): void {
 }
 
 // -------------------------------------------------------------------- actions
-const menu = $('#menu');
-function toggleMenu(v?: boolean): void {
-  menu.hidden = v === undefined ? !menu.hidden : !v;
+// --------------------------------------------------------- OS sheets & state
+interface NotifEntry {
+  id: number;
+  title: string;
+  body: string;
+  time: string;
+  read: boolean;
 }
+const notifs: NotifEntry[] = [];
+let notifSeq = 0;
+
+function pushNotif(title: string, body: string): void {
+  notifs.unshift({
+    id: ++notifSeq,
+    title,
+    body,
+    time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    read: false,
+  });
+  while (notifs.length > 30) notifs.pop();
+  renderNotifs();
+}
+
+function renderNotifs(): void {
+  const list = document.querySelector('#notifList') as HTMLElement | null;
+  const dot = document.querySelector('#notifDot') as HTMLElement | null;
+  const unread = notifs.some((n) => !n.read);
+  if (dot) dot.hidden = !unread;
+  if (!list) return;
+  if (!notifs.length) {
+    list.innerHTML = '<p class="sub" style="margin:4px 2px">No notifications yet.</p>';
+    return;
+  }
+  list.innerHTML = notifs
+    .map(
+      (n) =>
+        `<div class="notifItem"><div><strong>${escHtml(n.title)}</strong><small>${escHtml(n.body)}</small></div><small>${escHtml(n.time)}</small></div>`,
+    )
+    .join('');
+}
+
+function renderOverview(): void {
+  const list = document.querySelector('#overviewList') as HTMLElement | null;
+  if (!list) return;
+  const rows: string[] = [];
+  for (const w of wins) {
+    rows.push(
+      `<div class="ovItem"><div><strong>${escHtml(w.title || bookmarkName(w.url))}</strong><small>${escHtml(w.suspended ? 'Suspended' : w.native ? 'GeckoView live' : 'Web iframe')}</small></div><div class="row" style="flex:0 0 auto;gap:6px"><button data-ov="focus" data-id="${w.id}">Focus</button><button data-ov="close" data-id="${w.id}">Close</button></div></div>`,
+    );
+  }
+  const openPanels = PANEL_DEFS.filter((d) => {
+    const o = panels.get(d.id);
+    return o && !o.element.hidden;
+  });
+  for (const d of openPanels) {
+    rows.push(
+      `<div class="ovItem"><div><strong>${escHtml(d.title || d.id)}</strong><small>Spatial panel</small></div><div class="row" style="flex:0 0 auto;gap:6px"><button data-ov="pfocus" data-pid="${d.id}">Focus</button><button data-ov="phide" data-pid="${d.id}">Hide</button></div></div>`,
+    );
+  }
+  list.innerHTML = rows.length
+    ? rows.join('')
+    : '<p class="sub" style="margin:4px 2px">No active windows or panels.</p>';
+  list.querySelectorAll('button[data-ov]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const kind = btn.getAttribute('data-ov');
+      if (kind === 'focus') {
+        const w = wins.find((x) => x.id === Number(btn.getAttribute('data-id')));
+        if (w) {
+          front(w.o);
+          void animateClose(overviewEl);
+        }
+      } else if (kind === 'close') {
+        const w = wins.find((x) => x.id === Number(btn.getAttribute('data-id')));
+        if (w) closeWin(w);
+      } else if (kind === 'pfocus') {
+        const p = panels.get(btn.getAttribute('data-pid') as PanelId);
+        if (p) {
+          front(p);
+          void animateClose(overviewEl);
+        }
+      } else if (kind === 'phide') {
+        const p = panels.get(btn.getAttribute('data-pid') as PanelId);
+        if (p) {
+          p.element.hidden = true;
+          renderOverview();
+        }
+      }
+    });
+  });
+}
+
+const menu = $('#menu');
 const launcher = $('#launcher');
+const overviewEl = $('#overview');
+const notifSheet = $('#notifSheet');
+
+function closeOtherSheets(keep?: HTMLElement): void {
+  for (const s of [menu, launcher, overviewEl, notifSheet]) {
+    if (s !== keep && !s.hidden) void animateClose(s, 140);
+  }
+}
+
+function toggleMenu(v?: boolean): void {
+  const show = v === undefined ? menu.hidden : v;
+  if (show) {
+    closeOtherSheets(menu);
+    animateOpen(menu, 260);
+  } else if (!menu.hidden) {
+    void animateClose(menu, 160);
+  }
+}
+
 function toggleLauncher(v?: boolean): void {
-  launcher.hidden = v === undefined ? !launcher.hidden : !v;
-  if (!launcher.hidden) {
-    toggleMenu(false);
-    // Phone: focus the URL field so the keyboard opens immediately.
+  const show = v === undefined ? launcher.hidden : v;
+  if (show) {
+    closeOtherSheets(launcher);
+    animateOpen(launcher, 260);
     setTimeout(() => {
       const i = $('#openUrl') as HTMLInputElement;
       if (!launcher.hidden) i.focus();
-    }, 80);
+    }, 90);
+  } else if (!launcher.hidden) {
+    void animateClose(launcher, 160);
   }
 }
+
+function toggleOverview(v?: boolean): void {
+  const show = v === undefined ? overviewEl.hidden : v;
+  if (show) {
+    closeOtherSheets(overviewEl);
+    renderOverview();
+    animateOpen(overviewEl, 240);
+  } else if (!overviewEl.hidden) {
+    void animateClose(overviewEl, 160);
+  }
+}
+
+function toggleNotifs(v?: boolean): void {
+  const show = v === undefined ? notifSheet.hidden : v;
+  if (show) {
+    closeOtherSheets(notifSheet);
+    for (const n of notifs) n.read = true;
+    renderNotifs();
+    animateOpen(notifSheet, 240);
+  } else if (!notifSheet.hidden) {
+    void animateClose(notifSheet, 160);
+  }
+}
+
 let toastT = 0;
 function toast(t: string): void {
   const el = $('#toast');
   el.textContent = t;
-  el.style.opacity = '1';
+  el.classList.add('show');
   clearTimeout(toastT);
-  toastT = window.setTimeout(() => (el.style.opacity = '0'), 2200);
+  toastT = window.setTimeout(() => el.classList.remove('show'), 2300);
 }
+
+// Appearance / Theme / Accent / Brightness / Volume / Reduced Motion
+const THEME_KEY = 'visionxr-theme';
+const ACCENT_KEY = 'visionxr-accent';
+let themeMode: 'auto' | 'dark' | 'light' = 'dark';
+let accentName = 'blue';
+try {
+  const t = localStorage.getItem(THEME_KEY);
+  if (t === 'auto' || t === 'dark' || t === 'light') themeMode = t;
+  const a = localStorage.getItem(ACCENT_KEY);
+  if (a) accentName = a;
+} catch {
+  /* storage unavailable */
+}
+
+function resolveEffectiveTheme(m: 'auto' | 'dark' | 'light'): 'dark' | 'light' {
+  if (m === 'dark' || m === 'light') return m;
+  return matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+}
+
+function applyTheme(m: 'auto' | 'dark' | 'light'): void {
+  themeMode = m;
+  document.documentElement.setAttribute('data-theme', resolveEffectiveTheme(m));
+  try {
+    localStorage.setItem(THEME_KEY, m);
+  } catch {
+    /* ignore */
+  }
+  $$('[data-act="themeSet"]').forEach((b) => b.classList.toggle('sel', b.dataset.theme === m));
+  nativeBridge?.fire({ type: 'setAppearance', windowId: WEB_PANEL_WIN_ID, mode: m });
+}
+
+function applyAccent(a: string): void {
+  accentName = a;
+  document.documentElement.setAttribute('data-accent', a);
+  try {
+    localStorage.setItem(ACCENT_KEY, a);
+  } catch {
+    /* ignore */
+  }
+  $$('[data-act="accentSet"]').forEach((b) => b.classList.toggle('sel', b.dataset.accent === a));
+}
+
+applyTheme(themeMode);
+applyAccent(accentName);
+
+const brightnessRange = document.querySelector('#brightnessRange') as HTMLInputElement | null;
+const brightnessVal = document.querySelector('#brightnessVal') as HTMLElement | null;
+const brightnessVeil = document.querySelector('#brightnessVeil') as HTMLElement | null;
+brightnessRange?.addEventListener('input', () => {
+  const v = Number(brightnessRange.value);
+  if (brightnessVal) brightnessVal.textContent = `${v}%`;
+  if (brightnessVeil) brightnessVeil.style.opacity = String(Math.max(0, (100 - v) / 100) * 0.72);
+});
+
+const volumeRange = document.querySelector('#volumeRange') as HTMLInputElement | null;
+const volumeVal = document.querySelector('#volumeVal') as HTMLElement | null;
+volumeRange?.addEventListener('input', () => {
+  const v = Number(volumeRange.value);
+  if (volumeVal) volumeVal.textContent = `${v}%`;
+  ytCmd('setVolume', [v]);
+});
+
+// Build floating Liquid Glass Dock + 13-app Launcher Grid
+const dockEl = document.querySelector('#dock');
+if (dockEl) {
+  dockEl.innerHTML = [
+    `<button class="dockBtn" data-act="openSheet" aria-label="Apps">${ICONS.grid}<span class="dockLbl">Apps</span></button>`,
+    `<button class="dockBtn" data-act="webHere" aria-label="Browser">${ICONS.globe}<span class="dockLbl">Browser</span></button>`,
+    `<button class="dockBtn" data-act="overview" aria-label="Window overview">${ICONS.layers}<span class="dockLbl">Windows</span></button>`,
+    `<button class="dockBtn" data-act="notifs" aria-label="Notifications">${ICONS.bell}<i id="notifDot" class="dockDot" hidden></i><span class="dockLbl">Alerts</span></button>`,
+    `<span class="dockDiv" aria-hidden="true"></span>`,
+    `<button class="dockBtn" data-act="snap" aria-label="Snapshot">${ICONS.camera}<span class="dockLbl">Snapshot</span></button>`,
+    `<button class="dockBtn" data-act="flipCam" aria-label="Switch camera">${ICONS.flip}<span class="dockLbl">Camera</span></button>`,
+    `<button class="dockBtn" data-act="sound" aria-label="Sound">${ICONS.volume}<span class="dockLbl">Sound</span></button>`,
+    `<button class="dockBtn" data-act="menu" aria-label="Control center">${ICONS.sliders}<span class="dockLbl">Controls</span></button>`,
+  ].join('');
+}
+
+const appGridEl = document.querySelector('#appGrid');
+if (appGridEl) {
+  const apps: Array<{ label: string; icon: string; attrs: string }> = [
+    { label: 'Browser', icon: ICONS.globe, attrs: 'data-act="nativeBrowser"' },
+    { label: 'YouTube', icon: ICONS.play, attrs: 'data-act="openChip" data-mode="panel" data-p="vid"' },
+    { label: 'Music', icon: ICONS.music, attrs: 'data-act="spotify"' },
+    { label: 'Gallery', icon: ICONS.gallery, attrs: 'data-act="galHere"' },
+    { label: 'Files', icon: ICONS.folder, attrs: 'data-act="filesHere"' },
+    { label: 'Notes', icon: ICONS.note, attrs: 'data-act="notesHere"' },
+    { label: 'Calculator', icon: ICONS.calc, attrs: 'data-act="calcHere"' },
+    { label: 'Weather', icon: ICONS.weather, attrs: 'data-act="openChip" data-mode="panel" data-p="wx"' },
+    { label: 'Maps', icon: ICONS.map, attrs: 'data-act="openChip" data-mode="win" data-u="https://maps.google.com/maps?q=Coimbatore&output=embed"' },
+    { label: 'Clock', icon: ICONS.clock, attrs: 'data-act="openChip" data-mode="panel" data-p="clock"' },
+    { label: '3D Viewer', icon: ICONS.cube, attrs: 'data-act="obj"' },
+    { label: 'Developer', icon: ICONS.terminal, attrs: 'data-act="devHere"' },
+    { label: 'Settings', icon: ICONS.settings, attrs: 'data-act="menu"' },
+  ];
+  appGridEl.innerHTML = apps
+    .map((a) => `<button class="appTile" ${a.attrs}><span class="tileIcon">${a.icon}</span><span>${a.label}</span></button>`)
+    .join('');
+}
+
+const HIST_KEY = 'visionxr-history';
+let browserHistory: Array<{ name: string; url: string }> = (() => {
+  try {
+    return parseBookmarks(localStorage.getItem(HIST_KEY));
+  } catch {
+    return [];
+  }
+})();
+function recordHistory(url: string, name: string): void {
+  if (!/^https?:\/\//i.test(url)) return;
+  browserHistory = [{ name: name || url, url }, ...browserHistory.filter((h) => h.url !== url)].slice(0, 120);
+  try {
+    localStorage.setItem(HIST_KEY, JSON.stringify(browserHistory));
+  } catch {
+    /* ignore */
+  }
+}
+
+document.addEventListener('keydown', (ev: KeyboardEvent) => {
+  if (ev.key === 'Escape') {
+    if (flatO) flatOff();
+    else if (mode !== 'ui') setMode('ui');
+    else closeOtherSheets();
+  } else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'l') {
+    ev.preventDefault();
+    toggleLauncher(true);
+  }
+});
 
 const webNav = new NavStack();
 const BM_KEY = 'visionxr-bookmarks';
@@ -1906,7 +2352,10 @@ function renderBookmarks(): void {
 }
 function syncStar(u: string): void {
   const b = q(web, '.wStarB') as HTMLElement | null;
-  if (b) b.textContent = isBookmarked(loadBookmarks(), u) ? '★' : '☆';
+  if (!b) return;
+  const saved = isBookmarked(loadBookmarks(), u);
+  b.classList.toggle('sel', saved);
+  b.setAttribute('aria-pressed', String(saved));
 }
 /** Internal start page (always works, even offline / when sites block iframes). */
 function showWebStart(): void {
@@ -1930,6 +2379,10 @@ function setWebFrame(u: string): void {
   const f = q(web, '.wf') as HTMLIFrameElement;
   const addr = q(web, '.waddr') as HTMLInputElement | null;
   const load = q(web, '.wload') as HTMLElement | null;
+  const sug = web.element.querySelector('.wsuggest') as HTMLElement | null;
+  if (sug) sug.hidden = true;
+  setSecurityBadge(web.element.querySelector('.wsecBadge'), u);
+  recordHistory(u, bookmarkName(u));
   if (nativeBridge) {
     webNativeActive = true;
     f.style.display = 'none';
@@ -1958,13 +2411,18 @@ function openWeb(u: string, push = true): void {
     webNativeActive = true;
     void nativeBridge.request({ type: first ? 'open' : 'navigate', windowId: WEB_PANEL_WIN_ID, url: u });
   } else {
-    toast('Loading… blank hole site embed block kore — ↗ diye bairer tab-e khulun');
+    toast('Loading page — use external open if site blocks embedding');
   }
   if (web.element.hidden) front(web);
 }
 renderBookmarks();
-(q(web, '.waddr') as HTMLInputElement)?.addEventListener('keydown', (e: KeyboardEvent) => {
+const webAddrInput = q(web, '.waddr') as HTMLInputElement | null;
+const webSugBox = web.element.querySelector('.wsuggest') as HTMLElement | null;
+webAddrInput?.addEventListener('keydown', (e: KeyboardEvent) => {
   if (e.key === 'Enter') acts.wAddrGo?.(e.target as HTMLElement);
+});
+webAddrInput?.addEventListener('input', () => {
+  updateAddrSuggestions(webSugBox, webAddrInput.value, (picked) => openWeb(picked));
 });
 
 let kText = '';
@@ -2024,7 +2482,7 @@ function applyPerf(p: PerfProfile): void {
     /* storage unavailable */
   }
   const b = document.querySelector('#bPerf');
-  if (b) b.textContent = `⚡ Performance: ${perfLabel(p)}`;
+  if (b) b.textContent = `Performance: ${perfLabel(p)}`;
   resize();
 }
 applyPerf(perfProfile);
@@ -2110,6 +2568,70 @@ function toggleVoice(): void {
 
 const acts: Record<string, (el: HTMLElement) => void> = {
   menu: () => toggleMenu(),
+  overview: () => toggleOverview(),
+  overviewClose: () => void animateClose(overviewEl, 150),
+  notifs: () => toggleNotifs(),
+  notifClose: () => void animateClose(notifSheet, 150),
+  notifClear: () => {
+    notifs.length = 0;
+    renderNotifs();
+    toast('Notifications cleared');
+  },
+  themeSet: (e) => {
+    const m = e.dataset.theme;
+    if (m === 'auto' || m === 'dark' || m === 'light') {
+      applyTheme(m);
+      toast(`Appearance: ${m}`);
+    }
+  },
+  accentSet: (e) => {
+    const a = e.dataset.accent;
+    if (a) {
+      applyAccent(a);
+      toast(`Accent: ${a}`);
+    }
+  },
+  reducedMotion: (e) => {
+    const next = !isReducedMotion();
+    setManualReducedMotion(next);
+    e.textContent = next ? 'Motion: Reduced' : 'Motion: Full';
+    toast(next ? 'Reduced motion enabled' : 'Spring animations enabled');
+  },
+  clearBrowserData: () => {
+    browserHistory = [];
+    try {
+      localStorage.removeItem(HIST_KEY);
+    } catch {
+      /* ignore */
+    }
+    if (nativeBridge) {
+      void nativeBridge.request({ type: 'clearData', windowId: WEB_PANEL_WIN_ID }).then((ok) => {
+        toast(ok ? 'Browser data cleared' : 'Cleared local history (native clear failed)');
+      });
+    } else {
+      toast('Local history cleared');
+    }
+  },
+  filesHere: () => {
+    if (nativeBridge) void nativeBridge.request({ type: 'listDownloads', windowId: WEB_PANEL_WIN_ID });
+    renderFilesList();
+    front(filesP);
+    toggleLauncher(false);
+  },
+  filesPick: () => (q(filesP, '.filesInput') as HTMLInputElement).click(),
+  filesClose: () => {
+    filesP.element.hidden = true;
+    renderOverview();
+  },
+  devHere: () => {
+    renderDevStats();
+    front(devP);
+    toggleLauncher(false);
+  },
+  devClose: () => {
+    devP.element.hidden = true;
+    renderOverview();
+  },
   perf: () => {
     applyPerf(nextPerf(perfProfile));
     toast(`⚡ Performance: ${perfLabel(perfProfile)}`);
@@ -2230,9 +2752,9 @@ const acts: Record<string, (el: HTMLElement) => void> = {
     const target = document.querySelector<HTMLInputElement>('#wurl')?.value.trim() || DEFAULT_BROWSER_URL;
     if (nativeBridge) {
       spawnWindow(target);
-      toast('🦎 GeckoView spatial window khulche…');
+      toast('Opening native GeckoView spatial window…');
     } else {
-      toast('🦎 Asli GeckoView browser Android app-e ache — web build-e iframe fallback (↗ external use korun)');
+      toast('Native GeckoView runs inside the Android app — using iframe fallback here.');
       openWeb(target);
     }
   },
@@ -2500,8 +3022,9 @@ const acts: Record<string, (el: HTMLElement) => void> = {
 };
 
 function run(b: HTMLElement): void {
+  animatePulse(b);
   b.classList.add('flash');
-  setTimeout(() => b.classList.remove('flash'), 180);
+  setTimeout(() => b.classList.remove('flash'), 160);
   const inRing = !!b.closest('#ring');
   const f = acts[b.dataset.act ?? ''];
   if (f) f(b);
@@ -3075,6 +3598,7 @@ interface ScreenHand {
 const smoothedBySide = new Map<string, Hand>();
 const cursor = new CursorSmoother();
 const pinchDet = new PinchDetector();
+const gestureStab = new GestureStabilizer(3);
 const dwell = new DwellClicker();
 const palmHold = new PalmHoldDetector();
 let hoverEl: HTMLElement | null = null;
@@ -3210,6 +3734,7 @@ function handle(dt: number): Pt[] {
   if (!hands.length) {
     if (pinchDet.isPinching) pinchEnd();
     cursor.loseHand();
+  gestureStab.reset();
     smoothedBySide.clear();
     palmHold.reset();
     setHover(null);
@@ -3230,9 +3755,8 @@ function handle(dt: number): Pt[] {
   const size = dist2d(P.pts[0], P.pts[9]) || 1;
   const ratio = pinchRatio(P.raw);
   const pointing = isPointing(P.raw);
-  // classifyGesture() is the shared single-label view (also used by tests);
-  // the live loop below keeps the original's richer per-condition flags.
-  void classifyGesture(P.raw);
+  const rawGesture = classifyGesture(P.raw);
+  void gestureStab.update(rawGesture);
 
   const tx = pointing ? P.pts[8].x : (P.pts[4].x + P.pts[8].x) / 2;
   const ty = pointing ? P.pts[8].y : (P.pts[4].y + P.pts[8].y) / 2;
@@ -3534,7 +4058,6 @@ function loop(now: number): void {
     const gyroOn = motionMode !== 'off' && !!ori;
     const mouseOn = motionMode === 'mouse' && mouseMoved;
     $('#chipT').textContent =
-      '🕐 ' +
       new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) +
       ' · ' +
       (workerReady || hl
@@ -3542,12 +4065,13 @@ function loop(now: number): void {
           ? 'Hands paused'
           : sides
             ? `Hands: ${sides}`
-            : 'Show your hand'
+            : 'No hand detected'
         : 'Hands off') +
       ` · ${fps} fps · ${perfLabel(perfProfile)}` +
-      (netOnline ? ' · 🌐 Online' : ' · 🌐 Offline') +
-      (gyroOn ? ' · 🧭 Motion on (gyro)' : mouseOn ? ' · 🧭 Motion on (mouse)' : ' · Motion off') +
-      ` · ${camLive() ? `Mirror ${mirrorCamera ? 'On' : 'Off'}` : '📷 Camera off'}`;
+      (netOnline ? ' · Online' : ' · Offline') +
+      (gyroOn ? ' · Gyro' : mouseOn ? ' · Mouse look' : ' · Fixed view') +
+      ` · ${camLive() ? `Cam ${mirrorCamera ? 'Mirrored' : 'Raw'}` : 'Cam off'}`;
+    if (!devP.element.hidden) renderDevStats();
   }
   requestAnimationFrame(loop);
 }

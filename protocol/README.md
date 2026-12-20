@@ -16,9 +16,10 @@ each point `[x, y, z]` in normalised image coordinates.
 | GET | `/healthz` | `{"ok":true,"service":"visionxr-host","version":"2.0.0"}` |
 | GET | `/api/status` | `{"ok":true,"version":"2.0.0","uptime_s":N,"cast_signal_present":bool}` |
 | POST | `/api/hand` | `{"landmarks":[[x,y,z] x21]}` (one hand) or `{"hands":[[...],[...]]}` (two) → `{"gesture":"pinch","pinch_ratio":0.1234,"hands":1}` |
-| POST | `/api/cast/signal` | Store latest cast signalling blob (raw JSON) |
+| POST | `/api/cast/signal` | Store latest cast signalling blob (valid JSON object required) |
+| DELETE | `/api/cast/signal` | Clear stored cast signalling blob |
 | GET | `/api/cast/signal` | Latest blob verbatim, or `{"signal":null}` |
-| GET | `/*` | Static files from the web root (`web-ui/dist`). `..` traversal → 404 |
+| GET | `/*` | Static files from the web root (`web-ui/dist`). `..`, `\`, `:`, null bytes → 404 |
 
 Gesture strings (identical in C++, Rust, Kotlin, TypeScript):
 `none | pinch | pointing | open_palm | fist`
